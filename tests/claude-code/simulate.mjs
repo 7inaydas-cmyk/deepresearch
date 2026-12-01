@@ -1,5 +1,6 @@
 import fs from 'node:fs'
-const SRC = fs.readFileSync(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url).pathname, 'utf8')
+import { fileURLToPath } from 'node:url'
+const SRC = fs.readFileSync(fileURLToPath(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url)), 'utf8')
   .replace(/^export const meta/m, 'const meta')
 
 const logs = []

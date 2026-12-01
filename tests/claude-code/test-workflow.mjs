@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { run } from './simulate.mjs'
 let pass = 0, fail = 0
 const ok = (c, m) => { if (c) { pass++; console.log('  ✅ ' + m) } else { fail++; console.log('  ❌ FAIL: ' + m) } }
@@ -99,14 +100,14 @@ import { SQ } from './simulate.mjs'
 import fsCap from 'node:fs'
 {
   const { out, logs } = await run('T6 coverage-balanced claim selection', { question: 'Q', depth: 'standard' })
-  const capSrc = fsCap.readFileSync(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url).pathname,'utf8')
+  const capSrc = fsCap.readFileSync(fileURLToPath(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url)),'utf8')
   const caps = Object.fromEntries([...capSrc.matchAll(/(quick|standard|exhaustive):\s*\{[^}]*maxVerify:\s*(\d+)/g)].map(m=>[m[1],+m[2]]))
   // Checked against contract/depths.json, NOT against a number typed here. This
   // assertion used to read `caps.quick === 14` — written against this build's own copy
   // rather than the shared budget — so the JS suite actively certified the drift:
   // quick verified 14 claims here and 10 in the Python engine, 42 agent calls against
   // 30 for the same requested depth, green in both suites the whole time.
-  const DEPTHS = JSON.parse(fsCap.readFileSync(new URL('../../contract/depths.json', import.meta.url).pathname, 'utf8')).depths
+  const DEPTHS = JSON.parse(fsCap.readFileSync(fileURLToPath(new URL('../../contract/depths.json', import.meta.url)), 'utf8')).depths
   const mismatch = Object.keys(DEPTHS).filter(d => caps[d] !== DEPTHS[d].max_verify)
   ok(mismatch.length === 0,
      'verify budgets come from contract/depths.json: quick=' + caps.quick + ' standard=' + caps.standard +
@@ -147,7 +148,7 @@ import fsCap from 'node:fs'
 }
 import fs2 from 'node:fs'
 {
-  const src = fs2.readFileSync(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url).pathname, 'utf8')
+  const src = fs2.readFileSync(fileURLToPath(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url)), 'utf8')
   ok(/Mandatory steelman/.test(src), 'scope prompt contains the mandatory-steelman instruction')
   ok(/Mandatory constructor/.test(src), 'scope prompt contains the mandatory-constructor instruction')
 }
@@ -379,7 +380,7 @@ import fs2 from 'node:fs'
   // The four early exits used to carry NO honestLimits at all, while the parity marker
   // check passed because the string existed on the happy path. Assert the effect.
   const fs3 = await import('node:fs')
-  const src = fs3.readFileSync(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url).pathname, 'utf8')
+  const src = fs3.readFileSync(fileURLToPath(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url)), 'utf8')
   // Every path that returns a report calls sourceRows(); every one must also build
   // the limits. Comparing the two counts catches a new exit added without them.
   const nExits = (src.match(/sources: sourceRows\(\)/g) || []).length
@@ -518,7 +519,7 @@ import fs2 from 'node:fs'
   ok(never > 0 && syn.includes(never + ' of ' + out.stats.claimsExtracted + ' extracted claims'),
      'the disclosure uses the final pools (' + never + ' of ' + out.stats.claimsExtracted + ')')
   ok(!/source tier first/.test(syn) && /importance first/.test(syn), 'and describes the importance-first ranking')
-  const src = fsCap.readFileSync(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url).pathname, 'utf8')
+  const src = fsCap.readFileSync(fileURLToPath(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url)), 'utf8')
   ok(!/DROP_PCT >= 50/.test(src), 'no threshold gates the disclosure')
 }
 {
