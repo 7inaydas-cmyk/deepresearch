@@ -57,10 +57,11 @@ pinned model IDs:
 | orchestrator | `claude-opus-5-5` | `xhigh` | framing contract, search plan, gap analysis, synthesis, steelman re-ask, process critics: about 6-8 per standard run |
 | researcher | `claude-haiku-5-5` | `high` | search, fetch + extract, rescue, the 3-lens verify panel with its calibration and dropped-claim re-runs, citation audit + restate: everything else, about 150 |
 
-- This holds whatever model the launching session is on, and `CLAUDE_CODE_SUBAGENT_MODEL`
-  does not apply: every call names its model.
-- Before any research, one trivial call per model checks that it answers. A wrong or
-  unavailable ID stops the run with `MODEL CHECK FAILED` naming the model.
+- This holds whatever model the launching session is on. Every call names its model, and
+  that wins over `CLAUDE_CODE_SUBAGENT_MODEL`: measured 2026-12-01 with it set to `sonnet`,
+  every agent ran on the model its call named. The post-run audit re-checks it every run.
+- Before any research, one trivial call per distinct model and effort checks that it
+  answers. A wrong or unavailable ID stops the run with `MODEL CHECK FAILED` naming it.
 - Every report carries `stats.modelRouting`: the routing it used and calls per role.
 - To override for ONE run, only when the user asks for it (say, a high-stakes question where
   they want the panel on Opus), pass `args.models`, e.g. `{ researcher: 'claude-opus-5-5' }`
@@ -195,10 +196,14 @@ that each ran on its role's model and effort, counts advisor calls, writes
 `$DEEPRESEARCH_REPORTS_DIR`, and prints the path for the `.md`.
 
 - **`MODEL AUDIT: clean`**: say so in one line when you present the report.
-- **Anything else** (`MODEL MISMATCH`, `ADVISOR USED`, `UNVERIFIED AGENTS`,
-  `NO ROUTING IN REPORT`): put it at the top of what you present, with the lines the script
-  printed. Never describe the run as Haiku-researched and Opus-orchestrated when the audit
-  says otherwise.
+- **Anything else** (for example `MODEL MISMATCH`, `ADVISOR USED`, `UNVERIFIED AGENTS`,
+  `TRANSCRIPTS MISSING`, `NO TRANSCRIPTS`, `NO ROUTING IN REPORT`): put it at the top of
+  what you present, with the lines the script printed. Never describe the run as
+  Haiku-researched and Opus-orchestrated when the audit says otherwise.
+- **The result is an `error`** (`MODEL CHECK FAILED`, `contract rejected`,
+  `models rejected`, `Search plan unusable`): the run stopped before it produced research.
+  Report it as a failed launch, quoting the error, never as a finding. Still run the
+  script so the attempt is recorded.
 - **`ERROR: no reports folder`**: the run still happened. Present it, and tell the user it
   was not saved because `DEEPRESEARCH_REPORTS_DIR` is not set.
 
@@ -300,4 +305,4 @@ Search is free — the harness uses built-in `WebSearch` and `WebFetch` only, wi
 retrieval key anywhere. The only cost is Claude tokens. A `standard` run is on the order of
 5M subagent tokens; `exhaustive` roughly double. Nearly all of it runs on the researcher
 model (Haiku 5.5, about 1/40th of Opus 5.5's per-token price); the orchestrator model takes
-6-8 calls a run, plus one model-check call per model at the start.
+6-8 calls a run, plus one model-check call per distinct model and effort at the start.

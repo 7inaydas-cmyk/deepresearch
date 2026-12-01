@@ -111,7 +111,7 @@ def audit_agent(jsonl_path):
     }
 
 
-def audit(transcript_dir, routing):
+def audit(transcript_dir, routing, agent_count=None):
     rule, rule_from = orchestrator_rule()
     expected = None
     if isinstance(routing, dict) and isinstance(routing.get("orchestrator"), dict) and isinstance(routing.get("researcher"), dict):
@@ -149,6 +149,11 @@ def audit(transcript_dir, routing):
     flags = []
     if not paths:
         flags.append("NO TRANSCRIPTS")
+    # Every agent writes one transcript, so a count that differs from the run's own agent
+    # count means the audit is looking at the wrong or a partly cleaned folder - and
+    # "clean" over the agents it can see would be a claim about agents it cannot.
+    if isinstance(agent_count, int) and paths and len(paths) != agent_count:
+        flags.append("TRANSCRIPTS MISSING" if len(paths) < agent_count else "EXTRA TRANSCRIPTS")
     if expected is None and paths:
         flags.append("NO ROUTING IN REPORT")
     if mismatches:
@@ -159,6 +164,7 @@ def audit(transcript_dir, routing):
         flags.append("UNVERIFIED AGENTS")
     return {
         "agentsAudited": len(paths),
+        "agentCountReported": agent_count,
         "verdict": "clean" if not flags else " + ".join(flags),
         "expected": expected,
         "byRole": by_role,
@@ -197,10 +203,14 @@ def main(argv=None):
     ap.add_argument("--question", default="", help="override the question used for the file name")
     ap.add_argument("--audit-only", action="store_true", help="print the audit; write nothing")
     a = ap.parse_args(argv)
+    # Labels are built from model output and page hosts; a Windows console or pipe in a
+    # legacy code page would crash on the first non-Latin one, after the JSON is written
+    # but before its path is printed (review 2026-12-01).
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
 
-    if not os.path.isdir(a.transcript_dir):
-        print("ERROR: transcript dir not found: " + a.transcript_dir)
-        return 2
     try:
         with open(a.result_file, encoding="utf-8") as f:
             doc = json.load(f)
@@ -213,8 +223,15 @@ def main(argv=None):
     if not isinstance(result, dict):
         print("ERROR: the workflow result is not an object (got %s)" % type(result).__name__)
         return 3
+    # A run rejected at intake (contract/models) stops before any agent exists, so its
+    # transcript folder may never be created; that is recorded, not an error. Any other
+    # missing folder is a wrong path.
+    if not os.path.isdir(a.transcript_dir) and not result.get("error"):
+        print("ERROR: transcript dir not found: " + a.transcript_dir)
+        return 2
     routing = (result.get("stats") or {}).get("modelRouting") or result.get("modelRouting")
-    report_audit = audit(a.transcript_dir, routing)
+    agent_count = doc.get("agentCount") if wrapped else None
+    report_audit = audit(a.transcript_dir, routing, agent_count if isinstance(agent_count, int) else None)
 
     lines = ["MODEL AUDIT: " + report_audit["verdict"] + " (" + str(report_audit["agentsAudited"]) + " agents)"]
     for role in ("orchestrator", "researcher", "model-check"):

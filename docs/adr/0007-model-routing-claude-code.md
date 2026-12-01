@@ -38,7 +38,12 @@ does the refuting.
   checks that the model answers. Measured 2026-12-01: an unknown ID fails each call at
   once and returns null. Without the check, a typo ran about 150 failed agents and
   surfaced at the end as AGENT FAILURE.
-- **Record.** `stats.modelRouting` records the routing on every exit.
+- **Record.** `stats.modelRouting` records the routing on every exit that ran a model
+  call, and the model-check failure carries it too. The two intake rejections run before
+  any call and carry none.
+- **Precedence.** An explicit per-call model wins over `CLAUDE_CODE_SUBAGENT_MODEL`.
+  Measured 2026-12-01 with it set to `sonnet`: every probe agent ran on the model its call
+  named. The post-run audit re-checks this every run.
 
 ## The advisor
 

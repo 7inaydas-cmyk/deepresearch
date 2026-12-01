@@ -676,6 +676,14 @@ const isCheck = o => o.label.startsWith('model-check:')
   ok(typo.out.error && /unknown role/.test(typo.out.error) && typo.opts.length === 0, 'a typo is not silently honoured: ' + typo.out.error)
   const key = await run('M4c an unknown key inside a role is rejected', { question: 'Q', depth: 'standard', models: { researcher: { modle: 'x' } } })
   ok(key.out.error && /unknown key/.test(key.out.error) && key.opts.length === 0, 'neither is a misspelt key: ' + key.out.error)
+  // Review 2026-12-01: `k in MODEL_DEFAULTS` walked the prototype chain, so a parsed
+  // __proto__ role passed and wrote onto Object.prototype, and toString passed and vanished.
+  const proto = await run('M4d a __proto__ role is rejected, not written to Object.prototype',
+    { question: 'Q', depth: 'standard', models: JSON.parse('{"__proto__": {"model": "evil-model"}}') })
+  ok(proto.out.error && /unknown role/.test(proto.out.error) && proto.opts.length === 0 && ({}).model === undefined,
+     'rejected, and Object.prototype is untouched: ' + proto.out.error)
+  const ts = await run('M4e an inherited name is not a role', { question: 'Q', depth: 'standard', models: { toString: 'claude-x' } })
+  ok(ts.out.error && /unknown role/.test(ts.out.error) && ts.opts.length === 0, 'toString is rejected, not silently ignored: ' + ts.out.error)
 }
 {
   const { out, opts } = await run('M5 a model that does not answer stops the run before any research',

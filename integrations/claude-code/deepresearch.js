@@ -365,19 +365,26 @@ const intakeModels = () => {
   const bad = why => ({ error: 'models rejected: ' + why + '. Expected { orchestrator?: <model id> | { model?, effort? }, ' +
     'researcher?: <same> } with effort one of ' + EFFORTS.join(', ') + '.' })
   if (typeof raw !== 'object' || Array.isArray(raw)) return bad('expected an object')
-  const unknown = Object.keys(raw).filter(k => !(k in MODEL_DEFAULTS)).sort()
+  // OWN keys against a whitelist, never `in`: `in` walks the prototype chain, so a parsed
+  // {"__proto__": {...}} passed as a role and its write landed on Object.prototype, and
+  // {"toString": ...} passed and was then silently ignored (review 2026-12-01).
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
+  const ROLES = Object.keys(MODEL_DEFAULTS)
+  const unknown = Object.keys(raw).filter(k => !ROLES.includes(k)).sort()
   if (unknown.length) return bad('unknown role(s) ' + webText(unknown.join(', '), 120))
   const next = { orchestrator: { ...MODEL_DEFAULTS.orchestrator }, researcher: { ...MODEL_DEFAULTS.researcher } }
-  for (const [role, v] of Object.entries(raw)) {
+  for (const role of ROLES) {
+    if (!own(raw, role)) continue
+    const v = raw[role]
     const spec = typeof v === 'string' ? { model: v } : v
     if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return bad(role + ' must be a model id or an object')
     const extra = Object.keys(spec).filter(k => k !== 'model' && k !== 'effort').sort()
     if (extra.length) return bad(role + ' has unknown key(s) ' + webText(extra.join(', '), 120))
-    if ('model' in spec) {
+    if (own(spec, 'model')) {
       if (typeof spec.model !== 'string' || !spec.model.trim()) return bad(role + '.model must be a non-empty string')
       next[role].model = spec.model.trim()
     }
-    if ('effort' in spec) {
+    if (own(spec, 'effort')) {
       if (!EFFORTS.includes(spec.effort)) return bad(role + '.effort "' + webText(String(spec.effort), 20) + '" is not one of ' + EFFORTS.join(', '))
       next[role].effort = spec.effort
     }
@@ -386,7 +393,9 @@ const intakeModels = () => {
   MODELS_SOURCE = 'args.models'
   return null
 }
-// Travels in stats on every exit, so a report always says what produced it.
+// Travels in stats on every exit that ran a model call (and on the model-check failure),
+// so a report always says what produced it. The two intake rejections run before any
+// call and carry none.
 const modelRouting = () => ({
   orchestrator: { ...MODELS.orchestrator, steps: 'framing, search plan, gap analysis, synthesis, steelman re-ask, process critics' },
   researcher: { ...MODELS.researcher, steps: 'search, fetch + extract, rescue, verify panel with its calibration and dropped-claim re-runs, citation audit + restate' },
