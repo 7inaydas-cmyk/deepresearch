@@ -73,11 +73,22 @@ carried and any advisor call. It reads the orchestrator rule straight from
     citation audit, also on Haiku, had rated 23 and 20 of the killed claims *supported* and
     none *unsupported*.
 
-  An earlier-model run of this build (standing desks) already showed the same pattern at a
-  lower rate: the support lens was in at least 57% of verdicts as a refutation, and 25 of
-  30 kills were audit-supported. So `WebFetch`'s excerpts probably contribute, and Haiku
-  pushes the support lens to near-constant refutation. Whether the panel should run on
-  another model is an open decision.
+  **The support-lens A/B.** Run 2's 42 support-lens prompts were sent verbatim to both
+  models at effort `high`:
+  - Haiku refuted 42 of 42, the same as in run 2.
+  - Opus refuted 35 of 42, including 20 of the 23 claims the audit rated supported.
+  - The lens fetches nothing; it judges a claim against its attached quote. So the
+    excerpts `WebFetch` returns play no part in it, and the panel's model changes only 7
+    of 42 verdicts.
+
+  **The cause is at extraction.** On the same question, quotes run the same length as in
+  the Python build (median 146 against 148 characters). But claims are 2.0× their quote
+  here, against 1.3× there: they add authors, years, methods and sample sizes the quote
+  does not carry, and the support lens on either model correctly refuses them.
+
+  Not yet separated: whether the extractor's model or extraction through `WebFetch`'s page
+  summary drives the overreach. Moving the panel to another model is not the fix. Data:
+  `support-lens-ab` in the owner's reports folder, run `wf_7dfe7228-d3a`.
 - The Python CLI is unchanged. Its `claude -p` harness has no `modelFlag`, so a CLI run
   still uses the machine's default model for every call. Porting the split there is a
   separate change in `engine.py` and `contract/providers.json`.
