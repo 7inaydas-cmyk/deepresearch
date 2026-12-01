@@ -81,14 +81,32 @@ carried and any advisor call. It reads the orchestrator rule straight from
     excerpts `WebFetch` returns play no part in it, and the panel's model changes only 7
     of 42 verdicts.
 
-  **The cause is at extraction.** On the same question, quotes run the same length as in
-  the Python build (median 146 against 148 characters). But claims are 2.0× their quote
-  here, against 1.3× there: they add authors, years, methods and sample sizes the quote
-  does not carry, and the support lens on either model correctly refuses them.
+  **The extractor A/B** (run `wf_03f7d95d-f77`, pre-registered). The 16 run-2 pages that
+  yielded claims were re-extracted from their run-2 prompts, verbatim, on both models at
+  `high`. Every claim was then judged with the production support-lens prompt on both
+  models:
+  - **The extractor's model is not the cause.** The production lens (Haiku) refuted 67 of
+    67 Haiku-extracted claims and 80 of 80 Opus-extracted ones. The Opus lens refuted 82%
+    and 90%.
+  - **`WebFetch`'s page summary is not the mechanism.** The extractors read 13-14 of the
+    16 pages as raw PDF text through `pdftotext`.
+  - **Claim length is not what the production lens responds to.** Opus brought claims
+    down to 1.42× their quote, near the Python build's 1.30, and the Haiku lens still
+    refuted every one.
 
-  Not yet separated: whether the extractor's model or extraction through `WebFetch`'s page
-  summary drives the overreach. Moving the panel to another model is not the fix. Data:
-  `support-lens-ab` in the owner's reports folder, run `wf_7dfe7228-d3a`.
+  **What the two A/Bs show** (exploratory). There are two problems.
+  - **The Haiku support lens does not discriminate.** It refuted 260 of 261 judgments
+    across run 2 and both A/Bs, including near-verbatim claims shorter than their quotes,
+    on wording-level objections. A lens that refutes everything casts one of the two
+    refutations a kill needs before the other lenses vote.
+  - **Claims carry more than their quote, from both extractors:** method labels,
+    populations, dropped hedges. The Opus lens refutes 86% of them. The archived
+    September runs on this question had the support lens at 47-53%.
+
+  Neither model swap fixes this. Moving the panel changes 7 of 42 verdicts, and moving
+  extraction changes none. Until the Haiku lens can pass a faithful claim, no change at
+  extraction can move the production kill rate. Data: `support-lens-ab` and
+  `extractor-ab` in the owner's reports folder.
 - The Python CLI is unchanged. Its `claude -p` harness has no `modelFlag`, so a CLI run
   still uses the machine's default model for every call. Porting the split there is a
   separate change in `engine.py` and `contract/providers.json`.
