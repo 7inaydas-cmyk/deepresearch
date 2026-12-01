@@ -37,7 +37,7 @@ built-in `/deep-research` does not have: a **blind citation-support audit** and 
 | N-vote adversarial kill (2 of 3 refutes → claim dies) | Claude Code `/deep-research` | Kills plausible-but-wrong claims |
 | **3 different lenses** instead of 3 identical skeptics | Stanford STORM personas | Redundancy catches one failure mode; diversity catches three |
 | Sub-question checklist + recursive gap-deepening waves | GPT-Researcher (89.11 / 94.29 citation precision/recall, DeepResearchGym) | Makes "comprehensive" measurable instead of vibes |
-| Free, keyless search only | ByteDance deer-flow default | $0 search cost, no Tavily/Serper key |
+| Free, keyless search only | ByteDance deer-flow default | zero search cost, no Tavily/Serper key |
 | **Blind citation audit** over the full pool, with power to demote | DeepResearch Bench FACT harness | Catches the 20-60% of citations that don't support their claim |
 | **Process critic** (audits the plan and traceability) | DeepHalluBench | Catches orchestrator-invented facts |
 | **Rescue pass** for wiped-out sub-questions | found by this harness auditing itself | Stops an aggressive panel from silently deleting half the answer |
@@ -76,14 +76,19 @@ pinned model IDs:
 
 ## How to run it
 
-**Always invoke by `scriptPath`, not by `name`:**
+**Always invoke by `scriptPath`, not by `name`,** with the absolute path of this skill's
+folder, which Claude Code prints as "Base directory for this skill" when the skill loads:
 
 ```
 Workflow({
-  scriptPath: '~/.claude/skills/deepresearch/deepresearch.js',
+  scriptPath: '<Base directory for this skill>/deepresearch.js',
   args: { question: '<the fully-specified question>', depth: 'standard' }
 })
 ```
+
+> **Why not `~/.claude/skills/...`?** The Workflow tool does not expand `~`. Measured
+> 2026-12-01 on Windows: `~/.claude/skills/deepresearch/deepresearch.js` failed with
+> "Workflow script file not found", and the absolute path launched.
 
 > **Why not `name: 'deepresearch'`?** Measured, not assumed: a run launched by name
 > executed a stale 655-line snapshot of this script while the file on disk was 734 lines
@@ -187,7 +192,7 @@ Do this before presenting anything. You need two paths from the Workflow tool: t
 notification.
 
 ```bash
-python3 "$HOME/.claude/skills/deepresearch/save_run.py" --transcript-dir "<Transcript dir>" --result-file "<output-file>"
+python3 "<Base directory for this skill>/save_run.py" --transcript-dir "<Transcript dir>" --result-file "<output-file>"
 ```
 
 On Windows use `python` for `python3`. The script reads every agent's transcript, checks
@@ -298,6 +303,12 @@ year, authors and usually the full abstract. Measured effect on the same 16 sour
   test, and read `processCritique.planFlaws` — that is where this shows up.
 - **It cannot make sources exist.** On a topic with no primary sources, it correctly returns
   a mostly-empty report. That is the right answer, not a malfunction.
+- **PubMed and PMC do not reach this build.** Measured 2026-12-01: `WebFetch` received a
+  cookie wall from `pubmed.ncbi.nlm.nih.gov` ("Enable cookies ... and reload this page") and
+  a reCAPTCHA page from `pmc.ncbi.nlm.nih.gov`, and PDFs arrive as raw binary. A quick run on
+  a biomedical question read 1 of 10 sources. The extractors returned zero claims rather
+  than inventing any, so the run says THIN instead of being wrong, but a biomedical answer
+  from this build rests on whatever non-NCBI pages it could read. Say so when presenting one.
 
 ## Cost
 
