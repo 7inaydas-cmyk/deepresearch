@@ -111,6 +111,17 @@ def audit_agent(jsonl_path):
     }
 
 
+def journal_started(transcript_dir):
+    """agentIds the run's own journal recorded as started (empty set if unreadable)."""
+    out = set()
+    path = os.path.join(transcript_dir, "journal.jsonl")
+    if os.path.isfile(path):
+        for o in read_jsonl(path):
+            if o.get("type") == "started" and o.get("agentId"):
+                out.add(o["agentId"])
+    return out
+
+
 def audit(transcript_dir, routing, agent_count=None):
     rule, rule_from = orchestrator_rule()
     expected = None
@@ -152,8 +163,18 @@ def audit(transcript_dir, routing, agent_count=None):
     # Every agent writes one transcript, so a count that differs from the run's own agent
     # count means the audit is looking at the wrong or a partly cleaned folder - and
     # "clean" over the agents it can see would be a claim about agents it cannot.
+    # One benign exception: a resumed run writes into the same folder, so it holds every
+    # launch's agents (measured 2026-12-01: 623 transcripts for agentCount 316). When the
+    # run's own journal started every one of them, they are this run's and all audited.
+    resumed_note = None
     if isinstance(agent_count, int) and paths and len(paths) != agent_count:
-        flags.append("TRANSCRIPTS MISSING" if len(paths) < agent_count else "EXTRA TRANSCRIPTS")
+        started = journal_started(transcript_dir)
+        ids = {os.path.basename(p)[len("agent-"):-len(".jsonl")] for p in paths}
+        if len(paths) > agent_count and started and ids <= started:
+            resumed_note = ("resumed run: %d transcripts for agentCount %d, every one started by this run's "
+                            "journal; all were audited" % (len(paths), agent_count))
+        else:
+            flags.append("TRANSCRIPTS MISSING" if len(paths) < agent_count else "EXTRA TRANSCRIPTS")
     if expected is None and paths:
         flags.append("NO ROUTING IN REPORT")
     if mismatches:
@@ -165,6 +186,7 @@ def audit(transcript_dir, routing, agent_count=None):
     return {
         "agentsAudited": len(paths),
         "agentCountReported": agent_count,
+        "resumedNote": resumed_note,
         "verdict": "clean" if not flags else " + ".join(flags),
         "expected": expected,
         "byRole": by_role,
@@ -234,6 +256,8 @@ def main(argv=None):
     report_audit = audit(a.transcript_dir, routing, agent_count if isinstance(agent_count, int) else None)
 
     lines = ["MODEL AUDIT: " + report_audit["verdict"] + " (" + str(report_audit["agentsAudited"]) + " agents)"]
+    if report_audit.get("resumedNote"):
+        lines.append("  note: " + report_audit["resumedNote"])
     for role in ("orchestrator", "researcher", "model-check"):
         b = report_audit["byRole"].get(role)
         if b:

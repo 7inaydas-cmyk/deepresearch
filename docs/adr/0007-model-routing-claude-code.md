@@ -63,8 +63,21 @@ carried and any advisor call. It reads the orchestrator rule straight from
 ## Consequences
 
 - The panel's published reliability (κ 0.53-0.86 across topics, from runs on other
-  models) does not carry over to Haiku. A Haiku panel has to be calibrated on its own
-  (`calibrate: 30`) before its kill decisions mean what the README's numbers suggest.
+  models) does not carry over to Haiku. Measured 2026-12-01 on the minimum-wage question,
+  with its saved framing contract, in two independent standard runs at `calibrate: 30`:
+  - **Reliability.** κ was **0.59** (usable but noisy) in one run and **0.26** (noise) in
+    the other.
+  - **Support lens.** In both runs it refuted 93-100% of claims (its κ cannot be
+    measured), so every claim started one refutation down.
+  - **Kill rate against the audit.** The panel killed 83% and 90% of the pool. The blind
+    citation audit, also on Haiku, had rated 23 and 20 of the killed claims *supported* and
+    none *unsupported*.
+
+  An earlier-model run of this build (standing desks) already showed the same pattern at a
+  lower rate: the support lens was in at least 57% of verdicts as a refutation, and 25 of
+  30 kills were audit-supported. So `WebFetch`'s excerpts probably contribute, and Haiku
+  pushes the support lens to near-constant refutation. Whether the panel should run on
+  another model is an open decision.
 - The Python CLI is unchanged. Its `claude -p` harness has no `modelFlag`, so a CLI run
   still uses the machine's default model for every call. Porting the split there is a
   separate change in `engine.py` and `contract/providers.json`.

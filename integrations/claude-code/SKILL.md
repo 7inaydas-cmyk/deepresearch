@@ -211,6 +211,12 @@ that each ran on its role's model and effort, counts advisor calls, writes
   script so the attempt is recorded.
 - **`ERROR: no reports folder`**: the run still happened. Present it, and tell the user it
   was not saved because `DEEPRESEARCH_REPORTS_DIR` is not set.
+- **Retrying costs a full run.** `resumeFromRunId` reuses only the unchanged *prefix* of
+  agent calls, and this script starts its calls in parallel, so their order differs from one
+  launch to the next. Measured 2026-12-01: a resume after a failed synthesis reused 9 of 315
+  saved results and re-ran everything else. Ask the user before retrying, and tell them it
+  costs a full run. A resumed run writes into the same transcript folder; the script
+  recognises that and prints a note instead of a flag.
 
 Then write what you present (the answer, the five numbers below, the audit verdict line)
 to the `.md` path the script printed.
