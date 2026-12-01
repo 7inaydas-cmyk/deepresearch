@@ -17,11 +17,18 @@ const SQ = ['SQ1 premise check', 'SQ2 mechanism', 'SQ3 cost', 'SQ4 counter-case'
 let calls = 0
 const seenLabels = []
 const seenPrompts = []
+// Every call's routing as the runtime would receive it, model checks included.
+const seenOpts = []
 
 function makeAgent(cfg) {
   return async (prompt, opts = {}) => {
-    calls++
     const L = opts.label || ''
+    seenOpts.push({ label: L, model: opts.model, effort: opts.effort, prompt })
+    // The model check runs before the pipeline. It is answered here BEFORE `calls++`,
+    // and kept out of seenLabels/seenPrompts, because every fixture below derives its
+    // claim numbers from `calls` - two extra calls would reshuffle which claims die.
+    if (L.startsWith('model-check:')) return cfg.modelCheckFails === L ? null : 'ok'
+    calls++
     seenLabels.push(L)
     seenPrompts.push({ label: L, prompt })
     // The runtime THROWS once a token budget is spent; this reproduces it at one label.
@@ -205,11 +212,11 @@ function makeAgent(cfg) {
 }
 
 export async function run(name, args, cfg = {}) {
-  logs.length = 0; seenLabels.length = 0; seenPrompts.length = 0; calls = 0
+  logs.length = 0; seenLabels.length = 0; seenPrompts.length = 0; seenOpts.length = 0; calls = 0
   const fn = new Function('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', 'budget',
     '"use strict"; return (async () => {' + SRC + '})()')
   const out = await fn(makeAgent(cfg), parallel, pipeline, phase, log, args, { total: null, spent: () => 0, remaining: () => Infinity })
   console.log('\n══════ ' + name + ' ══════')
-  return { out, logs: [...logs], labels: [...seenLabels], prompts: [...seenPrompts], calls }
+  return { out, logs: [...logs], labels: [...seenLabels], prompts: [...seenPrompts], opts: [...seenOpts], calls }
 }
 export { SQ }

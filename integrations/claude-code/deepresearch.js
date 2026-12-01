@@ -3,15 +3,15 @@ export const meta = {
   description: 'Exhaustive multi-agent research: perspective fan-out, recursive gap-deepening, 3-lens adversarial verification, blind citation audit, and a process critic.',
   whenToUse: 'Any question that needs a comprehensive, factually-audited, cited answer. Pass {question, depth} where depth is quick | standard | exhaustive.',
   phases: [
-    { title: 'Scope', detail: 'Framing contract (decision, assumptions, hypotheses + kill criteria), then the search plan' },
-    { title: 'Search', detail: 'One parallel searcher per perspective, free/keyless search only' },
-    { title: 'Fetch', detail: 'URL-dedup, fetch sources, extract falsifiable claims with quotes' },
-    { title: 'Deepen', detail: 'Gap analysis vs sub-questions, then follow-up search waves (GPT-Researcher recursion)' },
-    { title: 'Verify', detail: '3 DIFFERENT adversarial lenses per claim: quote-support, counter-evidence, provenance' },
-    { title: 'Rescue', detail: 'Any sub-question left with zero surviving claims gets one targeted primary-source re-search' },
-    { title: 'Audit', detail: 'Blind re-fetch of each citation — does the page actually support the claim? (FACT harness)' },
-    { title: 'Synthesize', detail: 'Merge dupes, flag contradictions, rank by confidence, cite' },
-    { title: 'Critique', detail: 'Process audit: traceability of the summary + coverage gaps (DeepHalluBench)' },
+    { title: 'Scope', detail: 'Framing contract (decision, assumptions, hypotheses + kill criteria), then the search plan [orchestrator model]' },
+    { title: 'Search', detail: 'One parallel searcher per perspective, free/keyless search only [researcher model]' },
+    { title: 'Fetch', detail: 'URL-dedup, fetch sources, extract falsifiable claims with quotes [researcher model]' },
+    { title: 'Deepen', detail: 'Gap analysis vs sub-questions [orchestrator model], then follow-up search waves [researcher model] (GPT-Researcher recursion)' },
+    { title: 'Verify', detail: '3 DIFFERENT adversarial lenses per claim: quote-support, counter-evidence, provenance [researcher model]' },
+    { title: 'Rescue', detail: 'Any sub-question left with zero surviving claims gets one targeted primary-source re-search [researcher model]' },
+    { title: 'Audit', detail: 'Blind re-fetch of each citation — does the page actually support the claim? (FACT harness) [researcher model]' },
+    { title: 'Synthesize', detail: 'Merge dupes, flag contradictions, rank by confidence, cite [orchestrator model]' },
+    { title: 'Critique', detail: 'Process audit: traceability of the summary + coverage gaps (DeepHalluBench) [orchestrator model]' },
   ],
 }
 
@@ -307,6 +307,96 @@ const SHORTFALL_CORRECTION = '\n\n## YOUR PREVIOUS RESPONSE WAS REJECTED — REA
   'SHORT this time so the whole response fits.\n' +
   'If the question seems too broad, too narrow or badly posed, that is NOT a reason to return ' +
   'nothing — state the difficulty as one of the assumptions and fill the fields anyway.'
+// ═══ Model routing: an orchestrator model and a researcher model ════════════
+// Every model call in this workflow passes through agentChecked() below, so the model
+// each one runs on is decided there, once, from the call's label - never at a call site.
+//   orchestrator - the judgment calls that frame, steer and write the run: framing, the
+//                  search plan, gap analysis, synthesis, the steelman re-ask, the critics.
+//   researcher   - everything else: search, fetch + extract, rescue, the verify panel
+//                  (and its calibration and dropped-claim re-runs), the citation audit
+//                  and its restate/re-audit. Most of the calls and most of the tokens.
+// Before this, no call named a model, so every agent inherited whatever the launching
+// session ran on and a report could not say what produced it. IDs are pinned, not
+// aliases, so a new release cannot silently change who does the refuting.
+// `args.models` overrides either role for one run (see intakeModels).
+//
+// The runtime hands workflow subagents an `advisor` tool (observed 2026-12-01 on Claude
+// Code 2.1.333: an Opus 5.5 advisor, with no advisor configured anywhere). A researcher
+// that consulted it would put another model's judgement inside verdicts that are
+// reported - and calibrated - as the researcher's own, so researcher prompts ask the
+// model not to call it. That is an instruction, not a switch: the post-run transcript
+// audit in SKILL.md is what verifies it.
+const MODEL_DEFAULTS = {
+  orchestrator: { model: 'claude-opus-5-5', effort: 'xhigh' },
+  researcher:   { model: 'claude-haiku-5-5', effort: 'high' },
+}
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+// The orchestrator's labels, exactly. integrations/claude-code/save_run.py reads this
+// line to audit a finished run, so keep it a single regex literal.
+const ORCHESTRATOR_LABEL = /^(?:framing|plan|plan:retry|synthesize|steelman-retry)$|^(?:gap-analysis|critic):/
+// Every researcher label this build emits. A label matching neither is new - added
+// upstream, say - so it runs on the researcher model and is logged once (roleOf).
+const RESEARCHER_LABEL = /^(?:search|fetch|support|counter|provenance|cite|cite2|restate):/
+let MODELS = { orchestrator: { ...MODEL_DEFAULTS.orchestrator }, researcher: { ...MODEL_DEFAULTS.researcher } }
+let MODELS_SOURCE = 'default'
+const CALLS_BY_ROLE = { orchestrator: 0, researcher: 0 }
+let MODEL_CHECKS = 0
+const UNROUTED = new Set()
+const roleOf = label => {
+  const L = String(label || '')
+  if (ORCHESTRATOR_LABEL.test(L)) return 'orchestrator'
+  if (!RESEARCHER_LABEL.test(L)) {
+    const key = L.split(':')[0] || '(no label)'
+    if (!UNROUTED.has(key)) {
+      UNROUTED.add(key)
+      log('[model-routing] unrecognised call label "' + webText(L, 60) + '" - routed to the researcher model (' +
+          MODELS.researcher.model + '). If it is a judgment step, add it to ORCHESTRATOR_LABEL.')
+    }
+  }
+  return 'researcher'
+}
+const ADVISOR_NOTE = '\n\nDo not call the `advisor` tool at any point in this task. This run reports and ' +
+  'calibrates this model\'s own research and judgement; a consult would blur which model produced the result.'
+// `args.models`: { orchestrator?: <id> | { model?, effort? }, researcher?: <same> }. Like a
+// supplied contract, a malformed value is an error before any model call, never a guess.
+const intakeModels = () => {
+  if (RAW.models === undefined || RAW.models === null) return null
+  const raw = RAW.models
+  const bad = why => ({ error: 'models rejected: ' + why + '. Expected { orchestrator?: <model id> | { model?, effort? }, ' +
+    'researcher?: <same> } with effort one of ' + EFFORTS.join(', ') + '.' })
+  if (typeof raw !== 'object' || Array.isArray(raw)) return bad('expected an object')
+  const unknown = Object.keys(raw).filter(k => !(k in MODEL_DEFAULTS)).sort()
+  if (unknown.length) return bad('unknown role(s) ' + webText(unknown.join(', '), 120))
+  const next = { orchestrator: { ...MODEL_DEFAULTS.orchestrator }, researcher: { ...MODEL_DEFAULTS.researcher } }
+  for (const [role, v] of Object.entries(raw)) {
+    const spec = typeof v === 'string' ? { model: v } : v
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return bad(role + ' must be a model id or an object')
+    const extra = Object.keys(spec).filter(k => k !== 'model' && k !== 'effort').sort()
+    if (extra.length) return bad(role + ' has unknown key(s) ' + webText(extra.join(', '), 120))
+    if ('model' in spec) {
+      if (typeof spec.model !== 'string' || !spec.model.trim()) return bad(role + '.model must be a non-empty string')
+      next[role].model = spec.model.trim()
+    }
+    if ('effort' in spec) {
+      if (!EFFORTS.includes(spec.effort)) return bad(role + '.effort "' + webText(String(spec.effort), 20) + '" is not one of ' + EFFORTS.join(', '))
+      next[role].effort = spec.effort
+    }
+  }
+  MODELS = next
+  MODELS_SOURCE = 'args.models'
+  return null
+}
+// Travels in stats on every exit, so a report always says what produced it.
+const modelRouting = () => ({
+  orchestrator: { ...MODELS.orchestrator, steps: 'framing, search plan, gap analysis, synthesis, steelman re-ask, process critics' },
+  researcher: { ...MODELS.researcher, steps: 'search, fetch + extract, rescue, verify panel with its calibration and dropped-claim re-runs, citation audit + restate' },
+  source: MODELS_SOURCE,
+  callsByRole: { ...CALLS_BY_ROLE },
+  modelChecks: MODEL_CHECKS,
+  ...(UNROUTED.size ? { unrecognisedLabels: [...UNROUTED].sort() } : {}),
+  advisorPolicy: 'Researcher prompts ask the model not to call the advisor tool. That is an instruction, not a switch: the post-run transcript audit (SKILL.md) counts any advisor call that happened anyway.',
+})
+
 // A real counter. `agentCalls` used to be arithmetic over array lengths —
 // 1 + sources + claims*lenses + factRows + 1 + critiques — which is a plausible number
 // presented as a measurement. It cannot see a retry, a skipped agent or a failed call, so
@@ -314,13 +404,19 @@ const SHORTFALL_CORRECTION = '\n\n## YOUR PREVIOUS RESPONSE WAS REJECTED — REA
 let AGENT_CALLS = 0
 const agentChecked = async (prompt, opts) => {
   const schema = (opts && opts.schema) || {}
+  // The model and effort are decided here for every call, from its label (Model routing,
+  // above); a call site's opts carry label, phase and schema only.
+  const role = roleOf(opts && opts.label)
+  const callOpts = { ...(opts || {}), model: MODELS[role].model, effort: MODELS[role].effort }
+  const body = role === 'researcher' ? prompt + ADVISOR_NOTE : prompt
   let correction = ''
   for (let attempt = 1; attempt <= 3; attempt++) {
     AGENT_CALLS++
+    CALLS_BY_ROLE[role]++
     const label = (opts && opts.label) || 'agent'
     let got
     try {
-      got = await agent(prompt + correction, opts)
+      got = await agent(body + correction, callOpts)
     } catch (e) {
       // The runtime THROWS once a token budget is spent. Uncaught, one throw at
       // synthesis rejected the whole run and the `!report` fallback that keeps the
@@ -1181,6 +1277,33 @@ log('Depth: ' + DEPTH + ' (' + T.perspectives + ' perspectives, ' + T.deepenRoun
 
 // ── Framing (mega_research Phase 0): the contract, and nothing else ──────────
 { const bad = intakeContract(); if (bad) return bad }
+{ const bad = intakeModels(); if (bad) return bad }
+log('Models: orchestrator ' + MODELS.orchestrator.model + ' @' + MODELS.orchestrator.effort +
+    ' (framing, plan, gap analysis, synthesis, critics); researcher ' + MODELS.researcher.model + ' @' +
+    MODELS.researcher.effort + ' (search, extract, verify, audit)' + (MODELS_SOURCE === 'default' ? '' : ' - from args.models'))
+// Model check: one trivial call per distinct model+effort before anything else is spent.
+// A wrong or unavailable ID fails each call at once and returns null (measured
+// 2026-12-01), so without this a typo ran ~150 failed agents and surfaced at the end as
+// AGENT FAILURE, instead of naming the bad model at the start.
+{
+  const routes = []
+  for (const role of Object.keys(MODELS)) {
+    const r = MODELS[role]
+    if (!routes.some(x => x.model === r.model && x.effort === r.effort)) routes.push({ role, model: r.model, effort: r.effort })
+  }
+  MODEL_CHECKS += routes.length
+  const answers = await parallel(routes.map(r => () => agent(
+    'Model availability check. Reply with exactly the single word: ok. Do not call any tools.',
+    { label: 'model-check:' + r.role, phase: 'Model check', model: r.model, effort: r.effort })))
+  const failed = routes.filter((r, i) => answers[i] === null || answers[i] === undefined)
+  if (failed.length) {
+    return { error: 'MODEL CHECK FAILED before any research ran: ' +
+      failed.map(r => r.role + ' model ' + r.model + ' @' + r.effort).join('; ') +
+      ' did not answer a one-word call. The ID may be wrong, retired or unavailable on this account. ' +
+      'Fix args.models (or MODEL_DEFAULTS in deepresearch.js) and retry.',
+      modelRouting: modelRouting() }
+  }
+}
 const MISSING = FRAMING_FIELDS.filter(f => !(f in SUPPLIED))
 if (Object.keys(SUPPLIED).length) {
   log('Contract: ' + Object.keys(SUPPLIED).length + ' field(s) supplied by the asker (' +
@@ -1284,7 +1407,8 @@ for (let attempt = 1; attempt <= 2; attempt++) {
 }
 if (!SUBQ.length || !PERSPECTIVES.length) {
   return { error: 'Search plan unusable after 2 attempts (' + SUBQ.length + ' sub-questions, ' +
-                  PERSPECTIVES.length + ' perspectives). ' + shapeReport(plan, PLAN_REQ) }
+                  PERSPECTIVES.length + ' perspectives). ' + shapeReport(plan, PLAN_REQ),
+           modelRouting: modelRouting() }
 }
 if (plan.perspectives.length > PERSPECTIVES.length) {
   log('NOTE: planner returned ' + plan.perspectives.length + ' perspectives; capped to ' +
@@ -1472,6 +1596,7 @@ const baseStats = extra => Object.assign({
   claimsDroppedBeforeVerify: DROPPED_BEFORE_VERIFY + RESCUE_CAP_CUT,
   // Counted live: claimsExtracted includes the rescue pass, so this must too.
   claimsExcludedNonCitable: citableOnly(allClaims).dropped.length,
+  modelRouting: modelRouting(),
 }, extra)
 
 if (rankedClaims.length === 0) {

@@ -611,6 +611,80 @@ import fs2 from 'node:fs'
   const nf = await run('R18 framing-less early exit', { question: 'Q', depth: 'standard' }, { no_framing: true, emptyFetch: true })
   ok(nf.out.honestLimits.noFramingContract, 'an early exit on a framing-less run carries noFramingContract too')
 }
+
+// ── M: model routing - the orchestrator model frames and writes, the researcher model
+//    does everything else (2026-12-01). Asserted on what each call actually HANDS the
+//    runtime, not on the routing table, so a call site that bypassed the seam would show.
+const ORCH_LABEL = /^(?:framing|plan|plan:retry|synthesize|steelman-retry)$|^(?:gap-analysis|critic):/
+const isCheck = o => o.label.startsWith('model-check:')
+{
+  const { out, opts, logs } = await run('M1 every call carries its role\'s pinned model and effort',
+    { question: 'Q', depth: 'standard', calibrate: 30, sampleDropped: 3 }, { wipeSubQuestion: 'SQ3 cost' })
+  const work = opts.filter(o => !isCheck(o))
+  const wrong = work.filter(o => ORCH_LABEL.test(o.label)
+    ? !(o.model === 'claude-opus-5-5' && o.effort === 'xhigh')
+    : !(o.model === 'claude-haiku-5-5' && o.effort === 'high'))
+  ok(work.length > 50 && wrong.length === 0,
+     'all ' + work.length + ' calls routed by role; misrouted: ' + JSON.stringify(wrong.slice(0, 3).map(o => [o.label, o.model, o.effort])))
+  ok(['framing', 'plan', 'synthesize'].every(l => work.some(o => o.label === l)) &&
+     ['gap-analysis:', 'critic:'].every(p => work.some(o => o.label.startsWith(p))),
+     'the orchestrator calls all ran: framing, plan, gap analysis, synthesis, critics')
+  ok(['search:', 'fetch:', 'support:', 'counter:', 'provenance:', 'cite:', 'search:rescue'].every(p => work.some(o => o.label.startsWith(p))),
+     'every researcher call type ran, rescue included')
+  const NOTE = /Do not call the `advisor` tool/
+  ok(work.filter(o => !ORCH_LABEL.test(o.label)).every(o => NOTE.test(o.prompt)) &&
+     !work.filter(o => ORCH_LABEL.test(o.label)).some(o => NOTE.test(o.prompt)),
+     'researcher prompts carry the no-advisor line; orchestrator prompts are untouched')
+  const checks = opts.filter(isCheck)
+  ok(checks.length === 2 && checks.some(o => o.model === 'claude-opus-5-5' && o.effort === 'xhigh') &&
+     checks.some(o => o.model === 'claude-haiku-5-5' && o.effort === 'high'),
+     'one model check per distinct model and effort')
+  ok(isCheck(opts[0]) && isCheck(opts[1]), 'and both run before the first research call')
+  const mr = out.stats && out.stats.modelRouting
+  ok(mr && mr.orchestrator.model === 'claude-opus-5-5' && mr.researcher.model === 'claude-haiku-5-5' &&
+     mr.source === 'default' && mr.modelChecks === 2 && !mr.unrecognisedLabels,
+     'the report records the routing it ran on: ' + JSON.stringify(mr && [mr.orchestrator.model, mr.researcher.model, mr.source]))
+  ok(mr && mr.callsByRole.orchestrator + mr.callsByRole.researcher === out.stats.agentCalls && mr.callsByRole.orchestrator > 0,
+     'callsByRole sums to agentCalls: ' + JSON.stringify(mr && mr.callsByRole) + ' vs ' + out.stats.agentCalls)
+  ok(logs.some(l => /^Models: orchestrator claude-opus-5-5 @xhigh .*researcher claude-haiku-5-5 @high/.test(l)),
+     'the log names both models at the start')
+}
+{
+  const { out, opts } = await run('M2 args.models overrides a role for one run',
+    { question: 'Q', depth: 'quick', models: { researcher: 'claude-sonnet-5-5', orchestrator: { effort: 'high' } } })
+  const work = opts.filter(o => !isCheck(o))
+  ok(work.filter(o => !ORCH_LABEL.test(o.label)).every(o => o.model === 'claude-sonnet-5-5' && o.effort === 'high'),
+     'a bare model id replaces the researcher model and keeps its effort')
+  ok(work.filter(o => ORCH_LABEL.test(o.label)).every(o => o.model === 'claude-opus-5-5' && o.effort === 'high'),
+     'an effort-only override keeps the orchestrator model')
+  ok(out.stats.modelRouting.source === 'args.models', 'and the report says where the routing came from')
+}
+{
+  const same = await run('M3 one model at two efforts is checked twice',
+    { question: 'Q', depth: 'quick', models: { orchestrator: 'claude-haiku-5-5', researcher: 'claude-haiku-5-5' } })
+  ok(same.opts.filter(isCheck).length === 2, 'different efforts are distinct routes, so both are checked')
+  const one = await run('M3b identical routes',
+    { question: 'Q', depth: 'quick', models: { orchestrator: { model: 'claude-haiku-5-5', effort: 'high' } } })
+  ok(one.opts.filter(isCheck).length === 1 && one.out.stats.modelRouting.modelChecks === 1, 'an identical model and effort is checked once')
+}
+{
+  const bad = await run('M4 a malformed models arg is rejected before any model call',
+    { question: 'Q', depth: 'standard', models: { researcher: { model: 'claude-haiku-5-5', effort: 'extreme' } } })
+  ok(bad.out.error && /models rejected/.test(bad.out.error) && /effort/.test(bad.out.error) && bad.opts.length === 0,
+     'a bad effort is named and nothing is spent: ' + bad.out.error)
+  const typo = await run('M4b an unknown role is rejected', { question: 'Q', depth: 'standard', models: { researchers: 'claude-haiku-5-5' } })
+  ok(typo.out.error && /unknown role/.test(typo.out.error) && typo.opts.length === 0, 'a typo is not silently honoured: ' + typo.out.error)
+  const key = await run('M4c an unknown key inside a role is rejected', { question: 'Q', depth: 'standard', models: { researcher: { modle: 'x' } } })
+  ok(key.out.error && /unknown key/.test(key.out.error) && key.opts.length === 0, 'neither is a misspelt key: ' + key.out.error)
+}
+{
+  const { out, opts } = await run('M5 a model that does not answer stops the run before any research',
+    { question: 'Q', depth: 'standard' }, { modelCheckFails: 'model-check:researcher' })
+  ok(out.error && /MODEL CHECK FAILED/.test(out.error) && /claude-haiku-5-5/.test(out.error) && !/claude-opus-5-5/.test(out.error),
+     'only the failing model is named: ' + (out.error || '').slice(0, 110))
+  ok(opts.length === 2 && opts.every(isCheck), 'and no research call was made')
+  ok(out.modelRouting && out.modelRouting.modelChecks === 2, 'the error carries the routing it tried')
+}
 console.log('\n════════ FINAL ════════')
 console.log(pass + ' passed, ' + fail + ' failed')
 process.exit(fail ? 1 : 0)

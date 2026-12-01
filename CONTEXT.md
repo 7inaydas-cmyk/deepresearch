@@ -42,6 +42,19 @@ either runtime — the two hand-maintained copies drifted, and a reader comparin
 the same named depth had no way to see it.
 _Avoid_: mode, level, effort
 
+**Orchestrator model**:
+In the Claude Code build, the model that runs the judgment calls that frame, steer and
+write a run: framing, search plan, gap analysis, synthesis, the steelman re-ask and the
+critics. Default `claude-opus-5-5` at effort `xhigh`. See ADR-0007.
+_Avoid_: main model, session model (the launching session's model plays no part in routing)
+
+**Researcher model**:
+In the Claude Code build, the model that runs every other call: search, extraction,
+rescue, the verify panel and its re-runs, and the citation audit. Default
+`claude-haiku-5-5` at effort `high`. A calibration measures the panel AS RUN on this
+model; a κ from another model does not transfer.
+_Avoid_: worker, subagent model
+
 ### Verification
 
 **Claim**:
