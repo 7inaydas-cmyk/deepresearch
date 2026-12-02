@@ -693,6 +693,24 @@ const isCheck = o => o.label.startsWith('model-check:')
   ok(opts.length === 2 && opts.every(isCheck), 'and no research call was made')
   ok(out.modelRouting && out.modelRouting.modelChecks === 2, 'the error carries the routing it tried')
 }
+// ── L: the support lens judges named overreach, not wording (2026-12-02) ─────────────
+// On claude-haiku-5-5, "Be strict" plus the shared "default to refuted=true when uncertain"
+// refuted 260 of 261 claims, near-verbatim ones included (ADR-0007, ADR-0008). The
+// support lens now carries its own verdict rule; the other two lenses keep the default.
+{
+  const { prompts } = await run('L1 the support lens carries its own verdict rule', { question: 'Q', depth: 'standard' })
+  const sup = prompts.filter(p => p.label.startsWith('support:'))
+  const others = prompts.filter(p => p.label.startsWith('counter:') || p.label.startsWith('provenance:'))
+  ok(sup.length > 0 && sup.every(p => /Set refuted=true only if you can name the word, number or phrase/.test(p.prompt)),
+     'every support-lens prompt refutes only a named overreach (' + sup.length + ' prompts)')
+  ok(sup.every(p => !/Default to refuted=true/.test(p.prompt) && !/Be strict/.test(p.prompt)),
+     'no support-lens prompt carries the shared default-to-refuted rule or "Be strict"')
+  ok(sup.every(p => /a claim that says LESS than its quote passes/.test(p.prompt)),
+     'a support-lens prompt says rewording and saying less are not defects')
+  ok(others.length > 0 && others.every(p => /Default to refuted=true when genuinely uncertain/.test(p.prompt) &&
+     /Set refuted=false only if it passes YOUR check cleanly/.test(p.prompt)),
+     'counter and provenance prompts keep the shared verdict rule (' + others.length + ' prompts)')
+}
 console.log('\n════════ FINAL ════════')
 console.log(pass + ' passed, ' + fail + ' failed')
 process.exit(fail ? 1 : 0)

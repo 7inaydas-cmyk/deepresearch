@@ -818,10 +818,23 @@ const FETCH_PROMPT = (source, angleLabel, subQuestions) =>
 // Three DIFFERENT lenses beat three identical skeptics: redundancy catches one
 // failure mode repeatedly, diversity catches three.
 const LENSES = [
+  // Rewritten 2026-12-02. "Be strict" plus the shared "default to refuted=true when
+  // uncertain" made this lens refute 260 of 261 claims on claude-haiku-5-5, near-verbatim
+  // ones included, so it cast one of the two refutations a kill needs before the other
+  // lenses voted (ADR-0007). It now refutes only a material overreach it can name, and it
+  // carries its own verdict rule in place of the shared default. Measured in a
+  // pre-registered test (ADR-0008): on Haiku it passes 59 of 60 faithful controls
+  // (the old prompt passed 27) and refutes 55 of 59 planted overreaches.
   { key: 'support', title: 'Quote-support auditor', task:
-      'Ignore whether the claim is TRUE in the world. Judge ONLY whether the quoted text licenses the claim AS STATED.\n' +
-      'Refute if: the claim generalizes beyond what the quote says · swaps a correlation for a cause · drops a hedge or scope condition the quote carries · ' +
-      'converts a self-report or projection into fact · or states a number the quote does not state.\n' +
+      'Ignore whether the claim is TRUE in the world. Judge ONLY whether the quoted text carries what the claim asserts.\n' +
+      'A claim may reword, reorder, shorten or summarise its quote, spell out an abbreviation the quote or the research question makes plain, ' +
+      'and attribute the quote to the source shown above. None of that is a defect, and a claim that says LESS than its quote passes.\n' +
+      'Refute only for a MATERIAL overreach: something the claim asserts that the quote does not carry, and that changes what a reader would take as fact:\n' +
+      '· a number, date, unit or direction of effect the quote does not state, or one that differs from it\n' +
+      '· a wider or different population, place, period or sample than the quote\'s\n' +
+      '· a cause where the quote states only a correlation or an association\n' +
+      '· more certainty than the quote has: a dropped hedge or condition, or a projection, estimate or self-report stated as fact\n' +
+      '· a method, data source, named party or finding the quote does not mention, other than the source itself\n' +
       // The "is the quote verbatim page text" clause was deleted here on 2026-09-15.
       // This verifier is never shown the page, so it could not execute the check — it
       // could only guess, and the lens's "be strict" energy was being spent on a
@@ -829,7 +842,12 @@ const LENSES = [
       // sentence when it gained a code-side check; this build has no such check, and
       // tests/test_parity.py records that gap honestly rather than papering over it.
       'You are NOT shown the page, so do not rule on whether the quote is verbatim — judge only what the CLAIM does with the quote as given.\n' +
-      'This is the single most common failure mode in cited reports — over 20% of citations with valid links do not support their claim. Be strict.' },
+      'Over 20% of citations with valid links do not support their claim. Refute every material overreach, and nothing else.',
+    verdict:
+      'Set refuted=true only if you can name the word, number or phrase in the claim that is a material overreach under the list above. ' +
+      'Set refuted=false if the claim says what the quote says, in any wording, or says less. ' +
+      'A wording difference that leaves what is asserted unchanged is not an overreach, and doubt about wording alone is not a reason to refute. ' +
+      'Do not refute for a reason that belongs to another verifier\'s lens.' },
   { key: 'counter', title: 'Counter-evidence hunter', task:
       'Assume the claim is WRONG and go find the proof. Run at least two WebSearch queries designed to surface contradiction, not confirmation — ' +
       'search the negation, search for critiques/retractions/failed replications, search for a more recent measurement that supersedes it.\n' +
@@ -859,8 +877,11 @@ const VERIFY_PROMPT = (claim, lens, idx, total) =>
     ? '**Suspicious interval in this claim\'s text** (checked in code): ' + claim.ciFlag + '. Do not quote the interval as printed; verify the sign against the source or drop the numbers.\n\n'
     : '') +
   '## Your lens\n' + lens.task + '\n\n' +
-  'Set refuted=true if your lens finds the claim wanting. Set refuted=false only if it passes YOUR check cleanly.\n' +
-  'Default to refuted=true when genuinely uncertain — but do not refute for a reason that belongs to another verifier\'s lens.\n' +
+  // A lens with its own verdict rule uses it in place of the shared default (the support
+  // lens, 2026-12-02). The counter and provenance prompts are unchanged byte for byte.
+  (lens.verdict ||
+    'Set refuted=true if your lens finds the claim wanting. Set refuted=false only if it passes YOUR check cleanly.\n' +
+    'Default to refuted=true when genuinely uncertain — but do not refute for a reason that belongs to another verifier\'s lens.') + '\n' +
   'Evidence MUST be specific: name the exact overreach, the exact counter-source, or the exact provenance defect.\n\nStructured output only.'
 
 // Blind: the auditor never sees the extractor's chosen quote, so it cannot be

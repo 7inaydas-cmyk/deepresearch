@@ -301,8 +301,10 @@ year, authors and usually the full abstract. Measured effect on the same 16 sour
   will vary. A claim can pass the adversarial panel and still be demoted by the audit: the
   panel judges whether the *argument* holds, the audit judges whether the cited *page*
   actually says it. Demoted claims appear in `refuted` marked `citation-audit`.
-- **The panel is deliberately harsh** — verifiers default to refuting when uncertain. On a
-  hard topic it will kill 60-75% of claims, and it sometimes kills a true claim whose
+- **The panel is deliberately harsh.** The counter and provenance lenses default to refuting
+  when uncertain. The support lens refutes only a material overreach it can name: a number,
+  scope, cause, certainty or source the quote does not carry (ADR-0008). On a hard topic the
+  panel will kill 60-75% of claims, and it sometimes kills a true claim whose
   near-duplicate survives. Read `refuted` before concluding something is unsupported.
 - **The scoper's checklist steers everything downstream.** If your question hands it a
   premise, it may verify that premise rather than test it. State premises as things to
