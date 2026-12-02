@@ -317,6 +317,16 @@ year, authors and usually the full abstract. Measured effect on the same 16 sour
   a biomedical question read 1 of 10 sources. The extractors returned zero claims rather
   than inventing any, so the run says THIN instead of being wrong, but a biomedical answer
   from this build rests on whatever non-NCBI pages it could read. Say so when presenting one.
+- **Research agents are told where files may go; nothing enforces it.** On 2026-12-01
+  research agents left converted PDF text in the user's home folder. Every researcher
+  prompt now says:
+  - never write into the home or working folder;
+  - read a PDF through a pipe;
+  - if a file is unavoidable, put it in the system temp directory and delete it before
+    finishing.
+
+  That is an instruction, not a sandbox. If a run leaves a file in the home or working
+  folder, say so when presenting the report.
 
 ## Cost
 

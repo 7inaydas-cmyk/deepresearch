@@ -357,6 +357,16 @@ const roleOf = label => {
 }
 const ADVISOR_NOTE = '\n\nDo not call the `advisor` tool at any point in this task. This run reports and ' +
   'calibrates this model\'s own research and judgement; a consult would blur which model produced the result.'
+// Researcher subagents that read a PDF converted it with pdftotext into files they named
+// themselves, and left them behind: six in the user's home folder from three runs on
+// 2026-12-01, written by fetch, counter, provenance and citation-audit agents alike. The
+// workflow has no filesystem of its own to clean up, so the rule travels in the prompt.
+// A bare "write no files" (2026-12-02) cut extraction runs that wrote from 7 of 16 to 3 of
+// 14, but one of the three needed a flattened copy for grep and put it in $HOME. So the
+// note now names a place a file may go, and a deadline for deleting it.
+const FILES_NOTE = '\n\nNever write files into the user\'s home folder or the working folder. Read a saved PDF or other download ' +
+  'through a pipe (for example `pdftotext -layout <file> - | grep -i <term>`). If a pipe is not enough, write only in the ' +
+  'system temp directory ($TMPDIR, or %TEMP% on Windows) and delete what you wrote before you finish.'
 // `args.models`: { orchestrator?: <id> | { model?, effort? }, researcher?: <same> }. Like a
 // supplied contract, a malformed value is an error before any model call, never a guess.
 const intakeModels = () => {
@@ -417,7 +427,7 @@ const agentChecked = async (prompt, opts) => {
   // above); a call site's opts carry label, phase and schema only.
   const role = roleOf(opts && opts.label)
   const callOpts = { ...(opts || {}), model: MODELS[role].model, effort: MODELS[role].effort }
-  const body = role === 'researcher' ? prompt + ADVISOR_NOTE : prompt
+  const body = role === 'researcher' ? prompt + ADVISOR_NOTE + FILES_NOTE : prompt
   let correction = ''
   for (let attempt = 1; attempt <= 3; attempt++) {
     AGENT_CALLS++
@@ -807,7 +817,17 @@ const FETCH_PROMPT = (source, angleLabel, subQuestions) =>
   '3. Extract 2-5 FALSIFIABLE claims bearing on the question. Each claim MUST:\n' +
   '   - be concrete and checkable — a number, a date, a named mechanism, a stated limit. NOT a vague generality.\n' +
   '   - carry a VERBATIM quote from the page that supports it. Do not paraphrase into the quote field.\n' +
-  '   - state whether the quote FULLY supports the claim; if you must stretch, weaken the claim until it fits the quote.\n' +
+  // Rewritten 2026-12-02. "State whether the quote FULLY supports the claim" had no field
+  // in EXTRACT_SCHEMA, so the extractor wrote it INTO the claim ("The quote fully supports
+  // this"), with caveats, kill-criterion asides and details from elsewhere on the page.
+  // Under the support lens of ADR-0008, Opus refuted 80% of such claims for carrying more
+  // than their quotes. The claim now says no more than its quote, and context moves into it.
+  // Measured (ADR-0009, 64 Haiku extractions): the shipping lens refuted 40% of the new
+  // claims against 84% of the old, at the same yield.
+  '   - say no more than its quote. A verifier who sees only the claim and its quote refutes any number, date, name, method, data source, population, place or period the quote does not contain, a cause where the quote gives only an association, and a hedge or condition the claim drops. ' +
+  'When the claim needs context from elsewhere on the page (who "he" is, which study, table or sample a figure comes from), put that text in the quote: it may join short verbatim passages with " ... ". ' +
+  'If the quote cannot carry a detail, leave the detail out. Naming the page\'s own authors or publisher as the source is fine.\n' +
+  '   - state one finding and nothing else: no comment on how well the quote supports it, what it does not show, or how it bears on the hypotheses or kill criteria. Weighing the evidence is a later step.\n' +
   '   - be rated central / supporting / tangential.\n' +
   '   - set subQuestionIndex to the 1-based NUMBER of the sub-question it answers (1-' + subQuestions.length + '), or 0 if it answers none. Use the number, not a restatement.\n' +
   '   - optionally echo that sub-question text in answersSubQuestion.\n' +

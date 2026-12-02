@@ -711,6 +711,22 @@ const isCheck = o => o.label.startsWith('model-check:')
      /Set refuted=false only if it passes YOUR check cleanly/.test(p.prompt)),
      'counter and provenance prompts keep the shared verdict rule (' + others.length + ' prompts)')
 }
+// ── X: extraction keeps a claim within its quote; researchers write no files (2026-12-02) ──
+{
+  const { prompts, opts } = await run('X1 extraction prompt + the no-files note', { question: 'Q', depth: 'standard' })
+  const fetches = prompts.filter(p => p.label.startsWith('fetch:'))
+  ok(fetches.length > 0 && fetches.every(p => /say no more than its quote/.test(p.prompt) &&
+     /put that text in the quote/.test(p.prompt) && /state one finding and nothing else/.test(p.prompt)),
+     'every fetch prompt keeps the claim within its quote and moves context into the quote (' + fetches.length + ' prompts)')
+  ok(fetches.every(p => !/state whether the quote FULLY supports the claim/.test(p.prompt)),
+     'no fetch prompt asks for a support statement the schema has no field for')
+  const ORCH = /^(?:framing|plan|plan:retry|synthesize|steelman-retry)$|^(?:gap-analysis|critic):/
+  const work = opts.filter(o => !o.label.startsWith('model-check:'))
+  const FILES = /Never write files into the user's home folder or the working folder\./
+  ok(work.filter(o => !ORCH.test(o.label)).every(o => FILES.test(o.prompt) && /delete what you wrote before you finish\.$/.test(o.prompt)),
+     'every researcher prompt ends with the no-files note')
+  ok(!work.filter(o => ORCH.test(o.label)).some(o => FILES.test(o.prompt)), 'orchestrator prompts do not carry it')
+}
 console.log('\n════════ FINAL ════════')
 console.log(pass + ' passed, ' + fail + ' failed')
 process.exit(fail ? 1 : 0)
