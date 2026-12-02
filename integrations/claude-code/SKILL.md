@@ -303,9 +303,12 @@ year, authors and usually the full abstract. Measured effect on the same 16 sour
   actually says it. Demoted claims appear in `refuted` marked `citation-audit`.
 - **The panel is deliberately harsh.** The counter and provenance lenses default to refuting
   when uncertain. The support lens refutes only a material overreach it can name: a number,
-  scope, cause, certainty or source the quote does not carry (ADR-0008). On a hard topic the
-  panel will kill 60-75% of claims, and it sometimes kills a true claim whose
-  near-duplicate survives. Read `refuted` before concluding something is unsupported.
+  scope, cause, certainty or source the quote does not carry (ADR-0008). Measured on
+  2026-12-02 with that lens and the extraction prompt of ADR-0009, standard runs killed 57%
+  of claims on the minimum-wage question (κ 0.48, `usable but noisy`) and 30% on a
+  remote-work question. Before those changes the minimum-wage runs killed 83-90%. The panel
+  sometimes kills a true claim whose near-duplicate survives. Read `refuted` before
+  concluding something is unsupported.
 - **The scoper's checklist steers everything downstream.** If your question hands it a
   premise, it may verify that premise rather than test it. State premises as things to
   test, and read `processCritique.planFlaws` — that is where this shows up.
@@ -327,11 +330,18 @@ year, authors and usually the full abstract. Measured effect on the same 16 sour
 
   That is an instruction, not a sandbox. If a run leaves a file in the home or working
   folder, say so when presenting the report.
+- **Agents can read local notes.** Workflow agents receive Claude Code's memory index for the
+  working folder, and nothing stops them from reading local files. In one run on 2026-12-02,
+  a process critic read the project memory file and listed the reports folder, and quoted
+  the memory in one caveat. No evidence-gathering agent did so in about 2,600 agents across
+  five workflows. Do not keep conclusions about an open question in project memory or the
+  working folder if a run on it must be independent.
 
 ## Cost
 
 Search is free — the harness uses built-in `WebSearch` and `WebFetch` only, with no paid
-retrieval key anywhere. The only cost is Claude tokens. A `standard` run is on the order of
-5M subagent tokens; `exhaustive` roughly double. Nearly all of it runs on the researcher
+retrieval key anywhere. The only cost is Claude tokens. Measured 2026-12-02: a `standard`
+run used 8.6M subagent tokens (165 agents, about 20 minutes), and 13.5M with `calibrate: 30`
+(256 agents, about 24 minutes). `exhaustive` is roughly double. Nearly all of it runs on the researcher
 model (Haiku 5.5, about 1/40th of Opus 5.5's per-token price); the orchestrator model takes
 6-8 calls a run, plus one model-check call per distinct model and effort at the start.

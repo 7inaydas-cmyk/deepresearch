@@ -107,6 +107,20 @@ carried and any advisor call. It reads the orchestrator rule straight from
   extraction changes none. Until the Haiku lens can pass a faithful claim, no change at
   extraction can move the production kill rate. Data: `support-lens-ab` and
   `extractor-ab` in the owner's reports folder.
+
+  **Resolved by prompt changes, with the models unchanged** (2026-12-02):
+  - **ADR-0008** rewrote the support lens to refute only a material overreach it can name.
+  - **ADR-0009** made each claim say no more than its quote.
+
+  A standard run on the same question and contract, with `calibrate: 30`
+  (`wf_7e32ee1f-cd5`), then gave:
+  - **Kills:** 57% of claims, against 83-90% before.
+  - **Calibration:** κ 0.48 (`usable but noisy`).
+  - **Support lens:** refuted 20-30% of claims in the calibration passes, with κ 0.74. It
+    had been unmeasurable.
+  - **Citation accuracy:** 96.7%, against 58.5-73.2% before.
+
+  The weakest lenses are now counter and provenance, at κ 0.41 and 0.40.
 - The Python CLI is unchanged. Its `claude -p` harness has no `modelFlag`, so a CLI run
   still uses the machine's default model for every call. Porting the split there is a
   separate change in `engine.py` and `contract/providers.json`.
