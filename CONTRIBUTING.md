@@ -14,8 +14,13 @@ python3 tests/test_pipeline.py        # the engine: no API key, no network, a fe
 python3 tests/test_conformance.py     # every gate proves a good and a bad reference
 node tests/claude-code/conformance.mjs   # the JS build answers the SAME file
 cd tests/claude-code && node test-workflow.mjs   # the JS build end to end, model stubbed
+python3 tests/claude-code/test_save_run.py   # the JS build's model audit and draft report
 python3 tests/test_parity.py          # neither build is missing a feature the other has
 ```
+
+CI runs these only on `main` and on pull requests. To run the Claude Code build's three
+(about two seconds in all) before every local commit, install the hook once per clone:
+`git config core.hooksPath contrib/git-hooks`.
 
 The suite stubs the model and the network, so you can change the pipeline and see the
 consequences without spending a token. If your change needs a live call to be tested, it is

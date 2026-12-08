@@ -37,7 +37,7 @@ built-in `/deep-research` does not have: a **blind citation-support audit** and 
 | N-vote adversarial kill (2 of 3 refutes → claim dies) | Claude Code `/deep-research` | Kills plausible-but-wrong claims |
 | **3 different lenses** instead of 3 identical skeptics | Stanford STORM personas | Redundancy catches one failure mode; diversity catches three |
 | Sub-question checklist + recursive gap-deepening waves | GPT-Researcher (89.11 / 94.29 citation precision/recall, DeepResearchGym) | Makes "comprehensive" measurable instead of vibes |
-| Free, keyless search only | ByteDance deer-flow default | $0 search cost, no Tavily/Serper key |
+| Free, keyless search only | ByteDance deer-flow default | zero search cost, no Tavily/Serper key |
 | **Blind citation audit** over the full pool, with power to demote | DeepResearch Bench FACT harness | Catches the 20-60% of citations that don't support their claim |
 | **Process critic** (audits the plan and traceability) | DeepHalluBench | Catches orchestrator-invented facts |
 | **Rescue pass** for wiped-out sub-questions | found by this harness auditing itself | Stops an aggressive panel from silently deleting half the answer |
@@ -47,16 +47,48 @@ built-in `/deep-research` does not have: a **blind citation-support audit** and 
 | **Validation adapter at the model seam** | a live crash | A string where a list was expected is rejected, not iterated |
 | URL dedup, prompt-injection hardening, host-spoof-safe labels | Claude Code built-in | Web content is treated as evidence, never as instructions |
 
+## Models: Opus orchestrates, Haiku researches
+
+Every model call is routed by role at one seam (`agentChecked` in `deepresearch.js`), with
+pinned model IDs:
+
+| Role | Model | Effort | Calls |
+|---|---|---|---|
+| orchestrator | `claude-opus-5-5` | `xhigh` | framing contract, search plan, gap analysis, synthesis, steelman re-ask, process critics: about 6-8 per standard run |
+| researcher | `claude-haiku-5-5` | `high` | search, fetch + extract, rescue, the 3-lens verify panel with its calibration and dropped-claim re-runs, citation audit + restate: everything else, about 150 |
+
+- This holds whatever model the launching session is on. Every call names its model, and
+  that wins over `CLAUDE_CODE_SUBAGENT_MODEL`: measured 2026-12-01 with it set to `sonnet`,
+  every agent ran on the model its call named. The post-run audit re-checks it every run.
+- Before any research, one trivial call per distinct model and effort checks that it
+  answers. A wrong or unavailable ID stops the run with `MODEL CHECK FAILED` naming it.
+- Every report carries `stats.modelRouting`: the routing it used and calls per role.
+- To override for ONE run, only when the user asks for it (say, a high-stakes question where
+  they want the panel on Opus), pass `args.models`, e.g. `{ researcher: 'claude-opus-5-5' }`
+  or `{ orchestrator: { effort: 'high' } }`. A malformed value is rejected before any model
+  call.
+- **The advisor.** Workflow subagents are given an `advisor` tool (an Opus 5.5 advisor)
+  even with no advisor configured. Researcher prompts ask the model not to call it, so the
+  verdicts stay the researcher model's own. That is an instruction, not a switch; the
+  post-run audit below counts any advisor call that happened anyway. If one ever shows up,
+  tell the user. The hard switch is `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`, which removes the
+  advisor from every subagent and workflow, not just this one.
+
 ## How to run it
 
-**Always invoke by `scriptPath`, not by `name`:**
+**Always invoke by `scriptPath`, not by `name`,** with the absolute path of this skill's
+folder, which Claude Code prints as "Base directory for this skill" when the skill loads:
 
 ```
 Workflow({
-  scriptPath: '~/.claude/skills/deepresearch/deepresearch.js',
+  scriptPath: '<Base directory for this skill>/deepresearch.js',
   args: { question: '<the fully-specified question>', depth: 'standard' }
 })
 ```
+
+> **Why not `~/.claude/skills/...`?** The Workflow tool does not expand `~`. Measured
+> 2026-12-01 on Windows: `~/.claude/skills/deepresearch/deepresearch.js` failed with
+> "Workflow script file not found", and the absolute path launched.
 
 > **Why not `name: 'deepresearch'`?** Measured, not assumed: a run launched by name
 > executed a stale 655-line snapshot of this script while the file on disk was 734 lines
@@ -91,12 +123,13 @@ Weaving answers into the question string throws that structure away one call lat
 
 | depth | agents | use for |
 |---|---|---|
-| `quick` | ~40 | a factual lookup, a sanity check, a fast second opinion. No deepening, no citation audit, no rescue. |
-| `standard` | ~140-180 | **the default.** 1 deepening round, up to 30 claims × 3 lenses, citation audit, rescue pass, 2 process critics. |
-| `exhaustive` | ~250-300 | decisions with real consequences, contested topics, anything the user will act on. 2 deepening rounds, up to 50 claims, 3 critics. |
+| `quick` | ~35 | a factual lookup, a sanity check, a fast second opinion. No deepening, no citation audit, no rescue. |
+| `standard` | ~165-225 | **the default.** 1 deepening round, up to 30 claims × 3 lenses, citation audit, rescue pass, 2 process critics. |
+| `exhaustive` | ~290-300 | decisions with real consequences, contested topics, anything the user will act on. 2 deepening rounds, up to 50 claims, 3 critics. |
 
-Expect roughly 15 minutes at `quick`, 30-50 at `standard`, 60-90 at `exhaustive`.
-Concurrency is capped at `min(16, CPUs - 2)` per workflow, so agents queue.
+Minutes, tokens and price per depth, as measured, are in **Cost** at the end: read it and
+tell the user the price before launching. Concurrency is capped at `min(16, CPUs - 2)` per
+workflow, so agents queue.
 
 ## Measuring the tool rather than the topic
 
@@ -152,6 +185,46 @@ cd contrib/searxng && docker compose up -d
 export DR_SEARXNG_URL=http://127.0.0.1:8888
 sh verify.sh
 ```
+
+## After the run: audit the models, then save the report
+
+Do this before presenting anything. You need two paths from the Workflow tool: the
+**Transcript dir** printed when the run launched, and the **output-file** in its completion
+notification.
+
+```bash
+python3 "<Base directory for this skill>/save_run.py" --transcript-dir "<Transcript dir>" --result-file "<output-file>"
+```
+
+On Windows use `python` for `python3`. The script reads every agent's transcript, checks
+that each ran on its role's model and effort, counts advisor calls, writes
+`<YYYY-MM-DD>-<slug>.json` (the full result, the audit and the run log) to
+`$DEEPRESEARCH_REPORTS_DIR`, and writes a draft `<YYYY-MM-DD>-<slug>.md` beside it. The
+draft carries every number this section and the next ask for, copied from the JSON: the
+audit verdict, the five numbers, coverage, rescue, the hypotheses, the claim counts, and
+the critics' untraceable statements listed verbatim. It leaves two `TODO`s for you: the
+answer, and which untraceable statements you struck. It never overwrites an existing `.md`.
+
+- **`MODEL AUDIT: clean`**: say so in one line when you present the report.
+- **Anything else** (for example `MODEL MISMATCH`, `ADVISOR USED`, `UNVERIFIED AGENTS`,
+  `TRANSCRIPTS MISSING`, `NO TRANSCRIPTS`, `NO ROUTING IN REPORT`): put it at the top of
+  what you present, with the lines the script printed. Never describe the run as
+  Haiku-researched and Opus-orchestrated when the audit says otherwise.
+- **The result is an `error`** (`MODEL CHECK FAILED`, `contract rejected`,
+  `models rejected`, `Search plan unusable`): the run stopped before it produced research.
+  Report it as a failed launch, quoting the error, never as a finding. Still run the
+  script so the attempt is recorded.
+- **`ERROR: no reports folder`**: the run still happened. Present it, and tell the user it
+  was not saved because `DEEPRESEARCH_REPORTS_DIR` is not set.
+- **Retrying costs a full run.** `resumeFromRunId` reuses only the unchanged *prefix* of
+  agent calls, and this script starts its calls in parallel, so their order differs from one
+  launch to the next. Measured 2026-12-01: a resume after a failed synthesis reused 9 of 315
+  saved results and re-ran everything else. Ask the user before retrying, and tell them it
+  costs a full run. A resumed run writes into the same transcript folder; the script
+  recognises that and prints a note instead of a flag.
+
+Then fill the two `TODO`s in the draft `.md` the script printed, so the file holds what
+you present.
 
 ## Reading the result
 
@@ -233,17 +306,70 @@ year, authors and usually the full abstract. Measured effect on the same 16 sour
   will vary. A claim can pass the adversarial panel and still be demoted by the audit: the
   panel judges whether the *argument* holds, the audit judges whether the cited *page*
   actually says it. Demoted claims appear in `refuted` marked `citation-audit`.
-- **The panel is deliberately harsh** — verifiers default to refuting when uncertain. On a
-  hard topic it will kill 60-75% of claims, and it sometimes kills a true claim whose
-  near-duplicate survives. Read `refuted` before concluding something is unsupported.
+- **The panel is deliberately harsh.** The counter and provenance lenses default to refuting
+  when uncertain. The support lens refutes only a material overreach it can name: a number,
+  scope, cause, certainty or source the quote does not carry (ADR-0008). Measured on
+  2026-12-02 with that lens and the extraction prompt of ADR-0009, standard runs killed 57%
+  of claims on the minimum-wage question (κ 0.48, `usable but noisy`) and 30% on a
+  remote-work question. Before those changes the minimum-wage runs killed 83-90%. The panel
+  sometimes kills a true claim whose near-duplicate survives. Read `refuted` before
+  concluding something is unsupported.
 - **The scoper's checklist steers everything downstream.** If your question hands it a
   premise, it may verify that premise rather than test it. State premises as things to
   test, and read `processCritique.planFlaws` — that is where this shows up.
 - **It cannot make sources exist.** On a topic with no primary sources, it correctly returns
   a mostly-empty report. That is the right answer, not a malfunction.
+- **PubMed and PMC do not reach this build.** Measured 2026-12-01: `WebFetch` received a
+  cookie wall from `pubmed.ncbi.nlm.nih.gov` ("Enable cookies ... and reload this page") and
+  a reCAPTCHA page from `pmc.ncbi.nlm.nih.gov`, and PDFs arrive as raw binary. A quick run on
+  a biomedical question read 1 of 10 sources. The extractors returned zero claims rather
+  than inventing any, so the run says THIN instead of being wrong, but a biomedical answer
+  from this build rests on whatever non-NCBI pages it could read. Say so when presenting one.
+- **Trademark registers do not reach this build either.** Measured 2026-12-04 on two
+  `exhaustive` brand-name clearance runs: all three sub-questions about the USPTO, EUIPO
+  or WIPO registers came back `unanswered`, and where the rescue pass retried them it
+  added 2 sources and saved 0 claims. The registers answer through a search form, and the
+  researchers' `WebFetch` gets no records back from them. The run reports the gap instead
+  of inventing records, but a question that hinges on a register gets no answer from it.
+  Expect the same from other databases queried through a search form, such as company
+  registers. Before launching, do the lookup another way (Justia's mirror of the USPTO
+  register reads through a Firecrawl scrape; a domain's status comes from its registry's
+  RDAP endpoint) and pass the result in `contract.assumptions`, or keep the register out
+  of the question.
+- **Research agents are told where files may go; nothing enforces it.** On 2026-12-01
+  research agents left converted PDF text in the user's home folder. Every researcher
+  prompt now says:
+  - never write into the home or working folder;
+  - read a PDF through a pipe;
+  - if a file is unavoidable, put it in the system temp directory and delete it before
+    finishing.
+
+  That is an instruction, not a sandbox. If a run leaves a file in the home or working
+  folder, say so when presenting the report.
+- **Agents can read local notes.** Workflow agents receive Claude Code's memory index for the
+  working folder, and nothing stops them from reading local files. In one run on 2026-12-02,
+  a process critic read the project memory file and listed the reports folder, and quoted
+  the memory in one caveat. No evidence-gathering agent did so in about 2,600 agents across
+  five workflows. Do not keep conclusions about an open question in project memory or the
+  working folder if a run on it must be independent.
 
 ## Cost
 
 Search is free — the harness uses built-in `WebSearch` and `WebFetch` only, with no paid
-retrieval key anywhere. The only cost is Claude tokens. A `standard` run is on the order of
-5M subagent tokens; `exhaustive` roughly double.
+retrieval key anywhere. The only cost is Claude tokens. Measured on this build, 2026-12-01
+to 2026-12-04, every run's model audit clean:
+
+| depth | agents | subagent tokens | minutes | price, about |
+|---|---|---|---|---|
+| `quick` | 35 | 1.8M | under 10 | $0.65 |
+| `standard` | 165-224 | 8.6-11.8M | 20-25 | $3.10-4.35 |
+| `standard` + `calibrate: 30` | 256 | 13.5M | 24 | $5 |
+| `exhaustive` | 290-295 | 13.9-14.0M | 22-26 | $5.10 |
+
+The price is scaled by tokens from one run whose per-model split was priced at December
+2026 list prices: 11.8M tokens for $4.35, about $0.37 per million. That holds because
+nearly all of it runs on the researcher model (Haiku 5.5, about 1/40th of Opus 5.5's
+per-token price); the orchestrator model takes 6-8 calls a run, plus one model-check call
+per distinct model and effort at the start. A run with `args.models` moving the researcher
+to Opus costs many times more. Minutes were measured on one machine; they move with the
+concurrency cap.

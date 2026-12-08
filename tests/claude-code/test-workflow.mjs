@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { run } from './simulate.mjs'
 let pass = 0, fail = 0
 const ok = (c, m) => { if (c) { pass++; console.log('  ✅ ' + m) } else { fail++; console.log('  ❌ FAIL: ' + m) } }
@@ -99,14 +100,14 @@ import { SQ } from './simulate.mjs'
 import fsCap from 'node:fs'
 {
   const { out, logs } = await run('T6 coverage-balanced claim selection', { question: 'Q', depth: 'standard' })
-  const capSrc = fsCap.readFileSync(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url).pathname,'utf8')
+  const capSrc = fsCap.readFileSync(fileURLToPath(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url)),'utf8')
   const caps = Object.fromEntries([...capSrc.matchAll(/(quick|standard|exhaustive):\s*\{[^}]*maxVerify:\s*(\d+)/g)].map(m=>[m[1],+m[2]]))
   // Checked against contract/depths.json, NOT against a number typed here. This
   // assertion used to read `caps.quick === 14` — written against this build's own copy
   // rather than the shared budget — so the JS suite actively certified the drift:
   // quick verified 14 claims here and 10 in the Python engine, 42 agent calls against
   // 30 for the same requested depth, green in both suites the whole time.
-  const DEPTHS = JSON.parse(fsCap.readFileSync(new URL('../../contract/depths.json', import.meta.url).pathname, 'utf8')).depths
+  const DEPTHS = JSON.parse(fsCap.readFileSync(fileURLToPath(new URL('../../contract/depths.json', import.meta.url)), 'utf8')).depths
   const mismatch = Object.keys(DEPTHS).filter(d => caps[d] !== DEPTHS[d].max_verify)
   ok(mismatch.length === 0,
      'verify budgets come from contract/depths.json: quick=' + caps.quick + ' standard=' + caps.standard +
@@ -147,7 +148,7 @@ import fsCap from 'node:fs'
 }
 import fs2 from 'node:fs'
 {
-  const src = fs2.readFileSync(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url).pathname, 'utf8')
+  const src = fs2.readFileSync(fileURLToPath(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url)), 'utf8')
   ok(/Mandatory steelman/.test(src), 'scope prompt contains the mandatory-steelman instruction')
   ok(/Mandatory constructor/.test(src), 'scope prompt contains the mandatory-constructor instruction')
 }
@@ -379,7 +380,7 @@ import fs2 from 'node:fs'
   // The four early exits used to carry NO honestLimits at all, while the parity marker
   // check passed because the string existed on the happy path. Assert the effect.
   const fs3 = await import('node:fs')
-  const src = fs3.readFileSync(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url).pathname, 'utf8')
+  const src = fs3.readFileSync(fileURLToPath(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url)), 'utf8')
   // Every path that returns a report calls sourceRows(); every one must also build
   // the limits. Comparing the two counts catches a new exit added without them.
   const nExits = (src.match(/sources: sourceRows\(\)/g) || []).length
@@ -518,7 +519,7 @@ import fs2 from 'node:fs'
   ok(never > 0 && syn.includes(never + ' of ' + out.stats.claimsExtracted + ' extracted claims'),
      'the disclosure uses the final pools (' + never + ' of ' + out.stats.claimsExtracted + ')')
   ok(!/source tier first/.test(syn) && /importance first/.test(syn), 'and describes the importance-first ranking')
-  const src = fsCap.readFileSync(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url).pathname, 'utf8')
+  const src = fsCap.readFileSync(fileURLToPath(new URL('../../integrations/claude-code/deepresearch.js', import.meta.url)), 'utf8')
   ok(!/DROP_PCT >= 50/.test(src), 'no threshold gates the disclosure')
 }
 {
@@ -609,6 +610,122 @@ import fs2 from 'node:fs'
      'all claims non-citable is its own reason (' + fo.out.summary.slice(0, 60) + ')')
   const nf = await run('R18 framing-less early exit', { question: 'Q', depth: 'standard' }, { no_framing: true, emptyFetch: true })
   ok(nf.out.honestLimits.noFramingContract, 'an early exit on a framing-less run carries noFramingContract too')
+}
+
+// ── M: model routing - the orchestrator model frames and writes, the researcher model
+//    does everything else (2026-12-01). Asserted on what each call actually HANDS the
+//    runtime, not on the routing table, so a call site that bypassed the seam would show.
+const ORCH_LABEL = /^(?:framing|plan|plan:retry|synthesize|steelman-retry)$|^(?:gap-analysis|critic):/
+const isCheck = o => o.label.startsWith('model-check:')
+{
+  const { out, opts, logs } = await run('M1 every call carries its role\'s pinned model and effort',
+    { question: 'Q', depth: 'standard', calibrate: 30, sampleDropped: 3 }, { wipeSubQuestion: 'SQ3 cost' })
+  const work = opts.filter(o => !isCheck(o))
+  const wrong = work.filter(o => ORCH_LABEL.test(o.label)
+    ? !(o.model === 'claude-opus-5-5' && o.effort === 'xhigh')
+    : !(o.model === 'claude-haiku-5-5' && o.effort === 'high'))
+  ok(work.length > 50 && wrong.length === 0,
+     'all ' + work.length + ' calls routed by role; misrouted: ' + JSON.stringify(wrong.slice(0, 3).map(o => [o.label, o.model, o.effort])))
+  ok(['framing', 'plan', 'synthesize'].every(l => work.some(o => o.label === l)) &&
+     ['gap-analysis:', 'critic:'].every(p => work.some(o => o.label.startsWith(p))),
+     'the orchestrator calls all ran: framing, plan, gap analysis, synthesis, critics')
+  ok(['search:', 'fetch:', 'support:', 'counter:', 'provenance:', 'cite:', 'search:rescue'].every(p => work.some(o => o.label.startsWith(p))),
+     'every researcher call type ran, rescue included')
+  const NOTE = /Do not call the `advisor` tool/
+  ok(work.filter(o => !ORCH_LABEL.test(o.label)).every(o => NOTE.test(o.prompt)) &&
+     !work.filter(o => ORCH_LABEL.test(o.label)).some(o => NOTE.test(o.prompt)),
+     'researcher prompts carry the no-advisor line; orchestrator prompts are untouched')
+  const checks = opts.filter(isCheck)
+  ok(checks.length === 2 && checks.some(o => o.model === 'claude-opus-5-5' && o.effort === 'xhigh') &&
+     checks.some(o => o.model === 'claude-haiku-5-5' && o.effort === 'high'),
+     'one model check per distinct model and effort')
+  ok(isCheck(opts[0]) && isCheck(opts[1]), 'and both run before the first research call')
+  const mr = out.stats && out.stats.modelRouting
+  ok(mr && mr.orchestrator.model === 'claude-opus-5-5' && mr.researcher.model === 'claude-haiku-5-5' &&
+     mr.source === 'default' && mr.modelChecks === 2 && !mr.unrecognisedLabels,
+     'the report records the routing it ran on: ' + JSON.stringify(mr && [mr.orchestrator.model, mr.researcher.model, mr.source]))
+  ok(mr && mr.callsByRole.orchestrator + mr.callsByRole.researcher === out.stats.agentCalls && mr.callsByRole.orchestrator > 0,
+     'callsByRole sums to agentCalls: ' + JSON.stringify(mr && mr.callsByRole) + ' vs ' + out.stats.agentCalls)
+  ok(logs.some(l => /^Models: orchestrator claude-opus-5-5 @xhigh .*researcher claude-haiku-5-5 @high/.test(l)),
+     'the log names both models at the start')
+}
+{
+  const { out, opts } = await run('M2 args.models overrides a role for one run',
+    { question: 'Q', depth: 'quick', models: { researcher: 'claude-sonnet-5-5', orchestrator: { effort: 'high' } } })
+  const work = opts.filter(o => !isCheck(o))
+  ok(work.filter(o => !ORCH_LABEL.test(o.label)).every(o => o.model === 'claude-sonnet-5-5' && o.effort === 'high'),
+     'a bare model id replaces the researcher model and keeps its effort')
+  ok(work.filter(o => ORCH_LABEL.test(o.label)).every(o => o.model === 'claude-opus-5-5' && o.effort === 'high'),
+     'an effort-only override keeps the orchestrator model')
+  ok(out.stats.modelRouting.source === 'args.models', 'and the report says where the routing came from')
+}
+{
+  const same = await run('M3 one model at two efforts is checked twice',
+    { question: 'Q', depth: 'quick', models: { orchestrator: 'claude-haiku-5-5', researcher: 'claude-haiku-5-5' } })
+  ok(same.opts.filter(isCheck).length === 2, 'different efforts are distinct routes, so both are checked')
+  const one = await run('M3b identical routes',
+    { question: 'Q', depth: 'quick', models: { orchestrator: { model: 'claude-haiku-5-5', effort: 'high' } } })
+  ok(one.opts.filter(isCheck).length === 1 && one.out.stats.modelRouting.modelChecks === 1, 'an identical model and effort is checked once')
+}
+{
+  const bad = await run('M4 a malformed models arg is rejected before any model call',
+    { question: 'Q', depth: 'standard', models: { researcher: { model: 'claude-haiku-5-5', effort: 'extreme' } } })
+  ok(bad.out.error && /models rejected/.test(bad.out.error) && /effort/.test(bad.out.error) && bad.opts.length === 0,
+     'a bad effort is named and nothing is spent: ' + bad.out.error)
+  const typo = await run('M4b an unknown role is rejected', { question: 'Q', depth: 'standard', models: { researchers: 'claude-haiku-5-5' } })
+  ok(typo.out.error && /unknown role/.test(typo.out.error) && typo.opts.length === 0, 'a typo is not silently honoured: ' + typo.out.error)
+  const key = await run('M4c an unknown key inside a role is rejected', { question: 'Q', depth: 'standard', models: { researcher: { modle: 'x' } } })
+  ok(key.out.error && /unknown key/.test(key.out.error) && key.opts.length === 0, 'neither is a misspelt key: ' + key.out.error)
+  // Review 2026-12-01: `k in MODEL_DEFAULTS` walked the prototype chain, so a parsed
+  // __proto__ role passed and wrote onto Object.prototype, and toString passed and vanished.
+  const proto = await run('M4d a __proto__ role is rejected, not written to Object.prototype',
+    { question: 'Q', depth: 'standard', models: JSON.parse('{"__proto__": {"model": "evil-model"}}') })
+  ok(proto.out.error && /unknown role/.test(proto.out.error) && proto.opts.length === 0 && ({}).model === undefined,
+     'rejected, and Object.prototype is untouched: ' + proto.out.error)
+  const ts = await run('M4e an inherited name is not a role', { question: 'Q', depth: 'standard', models: { toString: 'claude-x' } })
+  ok(ts.out.error && /unknown role/.test(ts.out.error) && ts.opts.length === 0, 'toString is rejected, not silently ignored: ' + ts.out.error)
+}
+{
+  const { out, opts } = await run('M5 a model that does not answer stops the run before any research',
+    { question: 'Q', depth: 'standard' }, { modelCheckFails: 'model-check:researcher' })
+  ok(out.error && /MODEL CHECK FAILED/.test(out.error) && /claude-haiku-5-5/.test(out.error) && !/claude-opus-5-5/.test(out.error),
+     'only the failing model is named: ' + (out.error || '').slice(0, 110))
+  ok(opts.length === 2 && opts.every(isCheck), 'and no research call was made')
+  ok(out.modelRouting && out.modelRouting.modelChecks === 2, 'the error carries the routing it tried')
+}
+// ── L: the support lens judges named overreach, not wording (2026-12-02) ─────────────
+// On claude-haiku-5-5, "Be strict" plus the shared "default to refuted=true when uncertain"
+// refuted 260 of 261 claims, near-verbatim ones included (ADR-0007, ADR-0008). The
+// support lens now carries its own verdict rule; the other two lenses keep the default.
+{
+  const { prompts } = await run('L1 the support lens carries its own verdict rule', { question: 'Q', depth: 'standard' })
+  const sup = prompts.filter(p => p.label.startsWith('support:'))
+  const others = prompts.filter(p => p.label.startsWith('counter:') || p.label.startsWith('provenance:'))
+  ok(sup.length > 0 && sup.every(p => /Set refuted=true only if you can name the word, number or phrase/.test(p.prompt)),
+     'every support-lens prompt refutes only a named overreach (' + sup.length + ' prompts)')
+  ok(sup.every(p => !/Default to refuted=true/.test(p.prompt) && !/Be strict/.test(p.prompt)),
+     'no support-lens prompt carries the shared default-to-refuted rule or "Be strict"')
+  ok(sup.every(p => /a claim that says LESS than its quote passes/.test(p.prompt)),
+     'a support-lens prompt says rewording and saying less are not defects')
+  ok(others.length > 0 && others.every(p => /Default to refuted=true when genuinely uncertain/.test(p.prompt) &&
+     /Set refuted=false only if it passes YOUR check cleanly/.test(p.prompt)),
+     'counter and provenance prompts keep the shared verdict rule (' + others.length + ' prompts)')
+}
+// ── X: extraction keeps a claim within its quote; researchers write no files (2026-12-02) ──
+{
+  const { prompts, opts } = await run('X1 extraction prompt + the no-files note', { question: 'Q', depth: 'standard' })
+  const fetches = prompts.filter(p => p.label.startsWith('fetch:'))
+  ok(fetches.length > 0 && fetches.every(p => /say no more than its quote/.test(p.prompt) &&
+     /put that text in the quote/.test(p.prompt) && /state one finding and nothing else/.test(p.prompt)),
+     'every fetch prompt keeps the claim within its quote and moves context into the quote (' + fetches.length + ' prompts)')
+  ok(fetches.every(p => !/state whether the quote FULLY supports the claim/.test(p.prompt)),
+     'no fetch prompt asks for a support statement the schema has no field for')
+  const ORCH = /^(?:framing|plan|plan:retry|synthesize|steelman-retry)$|^(?:gap-analysis|critic):/
+  const work = opts.filter(o => !o.label.startsWith('model-check:'))
+  const FILES = /Never write files into the user's home folder or the working folder\./
+  ok(work.filter(o => !ORCH.test(o.label)).every(o => FILES.test(o.prompt) && /delete what you wrote before you finish\.$/.test(o.prompt)),
+     'every researcher prompt ends with the no-files note')
+  ok(!work.filter(o => ORCH.test(o.label)).some(o => FILES.test(o.prompt)), 'orchestrator prompts do not carry it')
 }
 console.log('\n════════ FINAL ════════')
 console.log(pass + ' passed, ' + fail + ' failed')

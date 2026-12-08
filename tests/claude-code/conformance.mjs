@@ -10,8 +10,9 @@
 // matcher was hoisted — it used to sit 900 lines inside the run, out of reach of any
 // check that calls it directly, which is exactly where it drifted.
 import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
-const here = new URL('.', import.meta.url).pathname
+const here = fileURLToPath(new URL('.', import.meta.url))
 const SRC = fs.readFileSync(here + '../../integrations/claude-code/deepresearch.js', 'utf8')
   .replace(/^export const meta/m, 'const meta')
 const SPLIT = SRC.indexOf("phase('Scope')")

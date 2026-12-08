@@ -3,15 +3,15 @@ export const meta = {
   description: 'Exhaustive multi-agent research: perspective fan-out, recursive gap-deepening, 3-lens adversarial verification, blind citation audit, and a process critic.',
   whenToUse: 'Any question that needs a comprehensive, factually-audited, cited answer. Pass {question, depth} where depth is quick | standard | exhaustive.',
   phases: [
-    { title: 'Scope', detail: 'Framing contract (decision, assumptions, hypotheses + kill criteria), then the search plan' },
-    { title: 'Search', detail: 'One parallel searcher per perspective, free/keyless search only' },
-    { title: 'Fetch', detail: 'URL-dedup, fetch sources, extract falsifiable claims with quotes' },
-    { title: 'Deepen', detail: 'Gap analysis vs sub-questions, then follow-up search waves (GPT-Researcher recursion)' },
-    { title: 'Verify', detail: '3 DIFFERENT adversarial lenses per claim: quote-support, counter-evidence, provenance' },
-    { title: 'Rescue', detail: 'Any sub-question left with zero surviving claims gets one targeted primary-source re-search' },
-    { title: 'Audit', detail: 'Blind re-fetch of each citation — does the page actually support the claim? (FACT harness)' },
-    { title: 'Synthesize', detail: 'Merge dupes, flag contradictions, rank by confidence, cite' },
-    { title: 'Critique', detail: 'Process audit: traceability of the summary + coverage gaps (DeepHalluBench)' },
+    { title: 'Scope', detail: 'Framing contract (decision, assumptions, hypotheses + kill criteria), then the search plan [orchestrator model]' },
+    { title: 'Search', detail: 'One parallel searcher per perspective, free/keyless search only [researcher model]' },
+    { title: 'Fetch', detail: 'URL-dedup, fetch sources, extract falsifiable claims with quotes [researcher model]' },
+    { title: 'Deepen', detail: 'Gap analysis vs sub-questions [orchestrator model], then follow-up search waves [researcher model] (GPT-Researcher recursion)' },
+    { title: 'Verify', detail: '3 DIFFERENT adversarial lenses per claim: quote-support, counter-evidence, provenance [researcher model]' },
+    { title: 'Rescue', detail: 'Any sub-question left with zero surviving claims gets one targeted primary-source re-search [researcher model]' },
+    { title: 'Audit', detail: 'Blind re-fetch of each citation — does the page actually support the claim? (FACT harness) [researcher model]' },
+    { title: 'Synthesize', detail: 'Merge dupes, flag contradictions, rank by confidence, cite [orchestrator model]' },
+    { title: 'Critique', detail: 'Process audit: traceability of the summary + coverage gaps (DeepHalluBench) [orchestrator model]' },
   ],
 }
 
@@ -307,6 +307,115 @@ const SHORTFALL_CORRECTION = '\n\n## YOUR PREVIOUS RESPONSE WAS REJECTED — REA
   'SHORT this time so the whole response fits.\n' +
   'If the question seems too broad, too narrow or badly posed, that is NOT a reason to return ' +
   'nothing — state the difficulty as one of the assumptions and fill the fields anyway.'
+// ═══ Model routing: an orchestrator model and a researcher model ════════════
+// Every model call in this workflow passes through agentChecked() below, so the model
+// each one runs on is decided there, once, from the call's label - never at a call site.
+//   orchestrator - the judgment calls that frame, steer and write the run: framing, the
+//                  search plan, gap analysis, synthesis, the steelman re-ask, the critics.
+//   researcher   - everything else: search, fetch + extract, rescue, the verify panel
+//                  (and its calibration and dropped-claim re-runs), the citation audit
+//                  and its restate/re-audit. Most of the calls and most of the tokens.
+// Before this, no call named a model, so every agent inherited whatever the launching
+// session ran on and a report could not say what produced it. IDs are pinned, not
+// aliases, so a new release cannot silently change who does the refuting.
+// `args.models` overrides either role for one run (see intakeModels).
+//
+// The runtime hands workflow subagents an `advisor` tool (observed 2026-12-01 on Claude
+// Code 2.1.333: an Opus 5.5 advisor, with no advisor configured anywhere). A researcher
+// that consulted it would put another model's judgement inside verdicts that are
+// reported - and calibrated - as the researcher's own, so researcher prompts ask the
+// model not to call it. That is an instruction, not a switch: the post-run transcript
+// audit in SKILL.md is what verifies it.
+const MODEL_DEFAULTS = {
+  orchestrator: { model: 'claude-opus-5-5', effort: 'xhigh' },
+  researcher:   { model: 'claude-haiku-5-5', effort: 'high' },
+}
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+// The orchestrator's labels, exactly. integrations/claude-code/save_run.py reads this
+// line to audit a finished run, so keep it a single regex literal.
+const ORCHESTRATOR_LABEL = /^(?:framing|plan|plan:retry|synthesize|steelman-retry)$|^(?:gap-analysis|critic):/
+// Every researcher label this build emits. A label matching neither is new - added
+// upstream, say - so it runs on the researcher model and is logged once (roleOf).
+const RESEARCHER_LABEL = /^(?:search|fetch|support|counter|provenance|cite|cite2|restate):/
+let MODELS = { orchestrator: { ...MODEL_DEFAULTS.orchestrator }, researcher: { ...MODEL_DEFAULTS.researcher } }
+let MODELS_SOURCE = 'default'
+const CALLS_BY_ROLE = { orchestrator: 0, researcher: 0 }
+let MODEL_CHECKS = 0
+const UNROUTED = new Set()
+const roleOf = label => {
+  const L = String(label || '')
+  if (ORCHESTRATOR_LABEL.test(L)) return 'orchestrator'
+  if (!RESEARCHER_LABEL.test(L)) {
+    const key = L.split(':')[0] || '(no label)'
+    if (!UNROUTED.has(key)) {
+      UNROUTED.add(key)
+      log('[model-routing] unrecognised call label "' + webText(L, 60) + '" - routed to the researcher model (' +
+          MODELS.researcher.model + '). If it is a judgment step, add it to ORCHESTRATOR_LABEL.')
+    }
+  }
+  return 'researcher'
+}
+const ADVISOR_NOTE = '\n\nDo not call the `advisor` tool at any point in this task. This run reports and ' +
+  'calibrates this model\'s own research and judgement; a consult would blur which model produced the result.'
+// Researcher subagents that read a PDF converted it with pdftotext into files they named
+// themselves, and left them behind: six in the user's home folder from three runs on
+// 2026-12-01, written by fetch, counter, provenance and citation-audit agents alike. The
+// workflow has no filesystem of its own to clean up, so the rule travels in the prompt.
+// A bare "write no files" (2026-12-02) cut extraction runs that wrote from 7 of 16 to 3 of
+// 14, but one of the three needed a flattened copy for grep and put it in $HOME. So the
+// note now names a place a file may go, and a deadline for deleting it.
+const FILES_NOTE = '\n\nNever write files into the user\'s home folder or the working folder. Read a saved PDF or other download ' +
+  'through a pipe (for example `pdftotext -layout <file> - | grep -i <term>`). If a pipe is not enough, write only in the ' +
+  'system temp directory ($TMPDIR, or %TEMP% on Windows) and delete what you wrote before you finish.'
+// `args.models`: { orchestrator?: <id> | { model?, effort? }, researcher?: <same> }. Like a
+// supplied contract, a malformed value is an error before any model call, never a guess.
+const intakeModels = () => {
+  if (RAW.models === undefined || RAW.models === null) return null
+  const raw = RAW.models
+  const bad = why => ({ error: 'models rejected: ' + why + '. Expected { orchestrator?: <model id> | { model?, effort? }, ' +
+    'researcher?: <same> } with effort one of ' + EFFORTS.join(', ') + '.' })
+  if (typeof raw !== 'object' || Array.isArray(raw)) return bad('expected an object')
+  // OWN keys against a whitelist, never `in`: `in` walks the prototype chain, so a parsed
+  // {"__proto__": {...}} passed as a role and its write landed on Object.prototype, and
+  // {"toString": ...} passed and was then silently ignored (review 2026-12-01).
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
+  const ROLES = Object.keys(MODEL_DEFAULTS)
+  const unknown = Object.keys(raw).filter(k => !ROLES.includes(k)).sort()
+  if (unknown.length) return bad('unknown role(s) ' + webText(unknown.join(', '), 120))
+  const next = { orchestrator: { ...MODEL_DEFAULTS.orchestrator }, researcher: { ...MODEL_DEFAULTS.researcher } }
+  for (const role of ROLES) {
+    if (!own(raw, role)) continue
+    const v = raw[role]
+    const spec = typeof v === 'string' ? { model: v } : v
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return bad(role + ' must be a model id or an object')
+    const extra = Object.keys(spec).filter(k => k !== 'model' && k !== 'effort').sort()
+    if (extra.length) return bad(role + ' has unknown key(s) ' + webText(extra.join(', '), 120))
+    if (own(spec, 'model')) {
+      if (typeof spec.model !== 'string' || !spec.model.trim()) return bad(role + '.model must be a non-empty string')
+      next[role].model = spec.model.trim()
+    }
+    if (own(spec, 'effort')) {
+      if (!EFFORTS.includes(spec.effort)) return bad(role + '.effort "' + webText(String(spec.effort), 20) + '" is not one of ' + EFFORTS.join(', '))
+      next[role].effort = spec.effort
+    }
+  }
+  MODELS = next
+  MODELS_SOURCE = 'args.models'
+  return null
+}
+// Travels in stats on every exit that ran a model call (and on the model-check failure),
+// so a report always says what produced it. The two intake rejections run before any
+// call and carry none.
+const modelRouting = () => ({
+  orchestrator: { ...MODELS.orchestrator, steps: 'framing, search plan, gap analysis, synthesis, steelman re-ask, process critics' },
+  researcher: { ...MODELS.researcher, steps: 'search, fetch + extract, rescue, verify panel with its calibration and dropped-claim re-runs, citation audit + restate' },
+  source: MODELS_SOURCE,
+  callsByRole: { ...CALLS_BY_ROLE },
+  modelChecks: MODEL_CHECKS,
+  ...(UNROUTED.size ? { unrecognisedLabels: [...UNROUTED].sort() } : {}),
+  advisorPolicy: 'Researcher prompts ask the model not to call the advisor tool. That is an instruction, not a switch: the post-run transcript audit (SKILL.md) counts any advisor call that happened anyway.',
+})
+
 // A real counter. `agentCalls` used to be arithmetic over array lengths —
 // 1 + sources + claims*lenses + factRows + 1 + critiques — which is a plausible number
 // presented as a measurement. It cannot see a retry, a skipped agent or a failed call, so
@@ -314,13 +423,19 @@ const SHORTFALL_CORRECTION = '\n\n## YOUR PREVIOUS RESPONSE WAS REJECTED — REA
 let AGENT_CALLS = 0
 const agentChecked = async (prompt, opts) => {
   const schema = (opts && opts.schema) || {}
+  // The model and effort are decided here for every call, from its label (Model routing,
+  // above); a call site's opts carry label, phase and schema only.
+  const role = roleOf(opts && opts.label)
+  const callOpts = { ...(opts || {}), model: MODELS[role].model, effort: MODELS[role].effort }
+  const body = role === 'researcher' ? prompt + ADVISOR_NOTE + FILES_NOTE : prompt
   let correction = ''
   for (let attempt = 1; attempt <= 3; attempt++) {
     AGENT_CALLS++
+    CALLS_BY_ROLE[role]++
     const label = (opts && opts.label) || 'agent'
     let got
     try {
-      got = await agent(prompt + correction, opts)
+      got = await agent(body + correction, callOpts)
     } catch (e) {
       // The runtime THROWS once a token budget is spent. Uncaught, one throw at
       // synthesis rejected the whole run and the `!report` fallback that keeps the
@@ -702,7 +817,17 @@ const FETCH_PROMPT = (source, angleLabel, subQuestions) =>
   '3. Extract 2-5 FALSIFIABLE claims bearing on the question. Each claim MUST:\n' +
   '   - be concrete and checkable — a number, a date, a named mechanism, a stated limit. NOT a vague generality.\n' +
   '   - carry a VERBATIM quote from the page that supports it. Do not paraphrase into the quote field.\n' +
-  '   - state whether the quote FULLY supports the claim; if you must stretch, weaken the claim until it fits the quote.\n' +
+  // Rewritten 2026-12-02. "State whether the quote FULLY supports the claim" had no field
+  // in EXTRACT_SCHEMA, so the extractor wrote it INTO the claim ("The quote fully supports
+  // this"), with caveats, kill-criterion asides and details from elsewhere on the page.
+  // Under the support lens of ADR-0008, Opus refuted 80% of such claims for carrying more
+  // than their quotes. The claim now says no more than its quote, and context moves into it.
+  // Measured (ADR-0009, 64 Haiku extractions): the shipping lens refuted 40% of the new
+  // claims against 84% of the old, at the same yield.
+  '   - say no more than its quote. A verifier who sees only the claim and its quote refutes any number, date, name, method, data source, population, place or period the quote does not contain, a cause where the quote gives only an association, and a hedge or condition the claim drops. ' +
+  'When the claim needs context from elsewhere on the page (who "he" is, which study, table or sample a figure comes from), put that text in the quote: it may join short verbatim passages with " ... ". ' +
+  'If the quote cannot carry a detail, leave the detail out. Naming the page\'s own authors or publisher as the source is fine.\n' +
+  '   - state one finding and nothing else: no comment on how well the quote supports it, what it does not show, or how it bears on the hypotheses or kill criteria. Weighing the evidence is a later step.\n' +
   '   - be rated central / supporting / tangential.\n' +
   '   - set subQuestionIndex to the 1-based NUMBER of the sub-question it answers (1-' + subQuestions.length + '), or 0 if it answers none. Use the number, not a restatement.\n' +
   '   - optionally echo that sub-question text in answersSubQuestion.\n' +
@@ -713,10 +838,23 @@ const FETCH_PROMPT = (source, angleLabel, subQuestions) =>
 // Three DIFFERENT lenses beat three identical skeptics: redundancy catches one
 // failure mode repeatedly, diversity catches three.
 const LENSES = [
+  // Rewritten 2026-12-02. "Be strict" plus the shared "default to refuted=true when
+  // uncertain" made this lens refute 260 of 261 claims on claude-haiku-5-5, near-verbatim
+  // ones included, so it cast one of the two refutations a kill needs before the other
+  // lenses voted (ADR-0007). It now refutes only a material overreach it can name, and it
+  // carries its own verdict rule in place of the shared default. Measured in a
+  // pre-registered test (ADR-0008): on Haiku it passes 59 of 60 faithful controls
+  // (the old prompt passed 27) and refutes 55 of 59 planted overreaches.
   { key: 'support', title: 'Quote-support auditor', task:
-      'Ignore whether the claim is TRUE in the world. Judge ONLY whether the quoted text licenses the claim AS STATED.\n' +
-      'Refute if: the claim generalizes beyond what the quote says · swaps a correlation for a cause · drops a hedge or scope condition the quote carries · ' +
-      'converts a self-report or projection into fact · or states a number the quote does not state.\n' +
+      'Ignore whether the claim is TRUE in the world. Judge ONLY whether the quoted text carries what the claim asserts.\n' +
+      'A claim may reword, reorder, shorten or summarise its quote, spell out an abbreviation the quote or the research question makes plain, ' +
+      'and attribute the quote to the source shown above. None of that is a defect, and a claim that says LESS than its quote passes.\n' +
+      'Refute only for a MATERIAL overreach: something the claim asserts that the quote does not carry, and that changes what a reader would take as fact:\n' +
+      '· a number, date, unit or direction of effect the quote does not state, or one that differs from it\n' +
+      '· a wider or different population, place, period or sample than the quote\'s\n' +
+      '· a cause where the quote states only a correlation or an association\n' +
+      '· more certainty than the quote has: a dropped hedge or condition, or a projection, estimate or self-report stated as fact\n' +
+      '· a method, data source, named party or finding the quote does not mention, other than the source itself\n' +
       // The "is the quote verbatim page text" clause was deleted here on 2026-09-15.
       // This verifier is never shown the page, so it could not execute the check — it
       // could only guess, and the lens's "be strict" energy was being spent on a
@@ -724,7 +862,12 @@ const LENSES = [
       // sentence when it gained a code-side check; this build has no such check, and
       // tests/test_parity.py records that gap honestly rather than papering over it.
       'You are NOT shown the page, so do not rule on whether the quote is verbatim — judge only what the CLAIM does with the quote as given.\n' +
-      'This is the single most common failure mode in cited reports — over 20% of citations with valid links do not support their claim. Be strict.' },
+      'Over 20% of citations with valid links do not support their claim. Refute every material overreach, and nothing else.',
+    verdict:
+      'Set refuted=true only if you can name the word, number or phrase in the claim that is a material overreach under the list above. ' +
+      'Set refuted=false if the claim says what the quote says, in any wording, or says less. ' +
+      'A wording difference that leaves what is asserted unchanged is not an overreach, and doubt about wording alone is not a reason to refute. ' +
+      'Do not refute for a reason that belongs to another verifier\'s lens.' },
   { key: 'counter', title: 'Counter-evidence hunter', task:
       'Assume the claim is WRONG and go find the proof. Run at least two WebSearch queries designed to surface contradiction, not confirmation — ' +
       'search the negation, search for critiques/retractions/failed replications, search for a more recent measurement that supersedes it.\n' +
@@ -754,8 +897,11 @@ const VERIFY_PROMPT = (claim, lens, idx, total) =>
     ? '**Suspicious interval in this claim\'s text** (checked in code): ' + claim.ciFlag + '. Do not quote the interval as printed; verify the sign against the source or drop the numbers.\n\n'
     : '') +
   '## Your lens\n' + lens.task + '\n\n' +
-  'Set refuted=true if your lens finds the claim wanting. Set refuted=false only if it passes YOUR check cleanly.\n' +
-  'Default to refuted=true when genuinely uncertain — but do not refute for a reason that belongs to another verifier\'s lens.\n' +
+  // A lens with its own verdict rule uses it in place of the shared default (the support
+  // lens, 2026-12-02). The counter and provenance prompts are unchanged byte for byte.
+  (lens.verdict ||
+    'Set refuted=true if your lens finds the claim wanting. Set refuted=false only if it passes YOUR check cleanly.\n' +
+    'Default to refuted=true when genuinely uncertain — but do not refute for a reason that belongs to another verifier\'s lens.') + '\n' +
   'Evidence MUST be specific: name the exact overreach, the exact counter-source, or the exact provenance defect.\n\nStructured output only.'
 
 // Blind: the auditor never sees the extractor's chosen quote, so it cannot be
@@ -1181,6 +1327,33 @@ log('Depth: ' + DEPTH + ' (' + T.perspectives + ' perspectives, ' + T.deepenRoun
 
 // ── Framing (mega_research Phase 0): the contract, and nothing else ──────────
 { const bad = intakeContract(); if (bad) return bad }
+{ const bad = intakeModels(); if (bad) return bad }
+log('Models: orchestrator ' + MODELS.orchestrator.model + ' @' + MODELS.orchestrator.effort +
+    ' (framing, plan, gap analysis, synthesis, critics); researcher ' + MODELS.researcher.model + ' @' +
+    MODELS.researcher.effort + ' (search, extract, verify, audit)' + (MODELS_SOURCE === 'default' ? '' : ' - from args.models'))
+// Model check: one trivial call per distinct model+effort before anything else is spent.
+// A wrong or unavailable ID fails each call at once and returns null (measured
+// 2026-12-01), so without this a typo ran ~150 failed agents and surfaced at the end as
+// AGENT FAILURE, instead of naming the bad model at the start.
+{
+  const routes = []
+  for (const role of Object.keys(MODELS)) {
+    const r = MODELS[role]
+    if (!routes.some(x => x.model === r.model && x.effort === r.effort)) routes.push({ role, model: r.model, effort: r.effort })
+  }
+  MODEL_CHECKS += routes.length
+  const answers = await parallel(routes.map(r => () => agent(
+    'Model availability check. Reply with exactly the single word: ok. Do not call any tools.',
+    { label: 'model-check:' + r.role, phase: 'Model check', model: r.model, effort: r.effort })))
+  const failed = routes.filter((r, i) => answers[i] === null || answers[i] === undefined)
+  if (failed.length) {
+    return { error: 'MODEL CHECK FAILED before any research ran: ' +
+      failed.map(r => r.role + ' model ' + r.model + ' @' + r.effort).join('; ') +
+      ' did not answer a one-word call. The ID may be wrong, retired or unavailable on this account. ' +
+      'Fix args.models (or MODEL_DEFAULTS in deepresearch.js) and retry.',
+      modelRouting: modelRouting() }
+  }
+}
 const MISSING = FRAMING_FIELDS.filter(f => !(f in SUPPLIED))
 if (Object.keys(SUPPLIED).length) {
   log('Contract: ' + Object.keys(SUPPLIED).length + ' field(s) supplied by the asker (' +
@@ -1284,7 +1457,8 @@ for (let attempt = 1; attempt <= 2; attempt++) {
 }
 if (!SUBQ.length || !PERSPECTIVES.length) {
   return { error: 'Search plan unusable after 2 attempts (' + SUBQ.length + ' sub-questions, ' +
-                  PERSPECTIVES.length + ' perspectives). ' + shapeReport(plan, PLAN_REQ) }
+                  PERSPECTIVES.length + ' perspectives). ' + shapeReport(plan, PLAN_REQ),
+           modelRouting: modelRouting() }
 }
 if (plan.perspectives.length > PERSPECTIVES.length) {
   log('NOTE: planner returned ' + plan.perspectives.length + ' perspectives; capped to ' +
@@ -1472,6 +1646,7 @@ const baseStats = extra => Object.assign({
   claimsDroppedBeforeVerify: DROPPED_BEFORE_VERIFY + RESCUE_CAP_CUT,
   // Counted live: claimsExtracted includes the rescue pass, so this must too.
   claimsExcludedNonCitable: citableOnly(allClaims).dropped.length,
+  modelRouting: modelRouting(),
 }, extra)
 
 if (rankedClaims.length === 0) {
