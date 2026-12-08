@@ -11,11 +11,18 @@ jobs:
     # The suite stubs the model and the network, so it needs no API key and no
     # internet. That is the point: anyone can verify the pipeline's behaviour
     # without spending a token.
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.9", "3.11", "3.13"]
+        include:
+          # 3.9 is the declared floor (pyproject: requires-python >=3.9), and
+          # setup-python has no 3.9 build for Ubuntu 26.04, which ubuntu-latest became
+          # in late 2026 (measured 2026-12-08: "The version '3.9' ... was not found for
+          # Ubuntu 26.04"). 3.9.25 is built for 24.04, so that leg runs there.
+          - python-version: "3.9"
+            runner: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
