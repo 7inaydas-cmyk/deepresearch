@@ -1,0 +1,42 @@
+#!/bin/sh
+# Runs the Claude Code build's offline checks before each commit: no key, no network,
+# about two seconds. CI covers them only on `main` and on pull requests, so a branch that
+# lives on one machine is otherwise never tested.
+#
+# Install once per clone:  git config core.hooksPath contrib/git-hooks
+# Skip once (say so in the commit message):  git commit --no-verify
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+# `python3` on Windows can be the Microsoft Store stub, which exits non-zero, so probe.
+PY=""
+for c in python3 python; do
+  if "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; then
+    PY=$c
+    break
+  fi
+done
+
+fail=0
+run() {
+  name=$1
+  shift
+  log=$(mktemp)
+  if "$@" >"$log" 2>&1; then
+    echo "pre-commit: $name ok"
+  else
+    echo "pre-commit: $name FAILED"
+    tail -n 25 "$log"
+    fail=1
+  fi
+  rm -f "$log"
+}
+
+run "workflow tests" sh -c 'cd tests/claude-code && node test-workflow.mjs'
+run "js conformance" node tests/claude-code/conformance.mjs
+if [ -n "$PY" ]; then
+  run "save_run tests" "$PY" -B tests/claude-code/test_save_run.py
+else
+  echo "pre-commit: no Python 3.9+ found; save_run tests skipped"
+fi
+exit $fail

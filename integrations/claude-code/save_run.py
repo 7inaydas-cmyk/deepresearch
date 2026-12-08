@@ -12,8 +12,9 @@ that launched it, and does both:
      else on the researcher model. The label rule is read from deepresearch.js beside
      this file, so the audit and the router cannot drift apart.
   2. SAVE - writes <reports>/<YYYY-MM-DD>-<slug>.json holding the full workflow result,
-     its log lines and the audit, then prints the matching .md path for the session to
-     write its human-readable summary to.
+     its log lines and the audit, and a draft <YYYY-MM-DD>-<slug>.md beside it with every
+     number SKILL.md asks to report already filled in. The session fills two TODOs: the
+     answer, and which untraceable statements it struck.
 
     python3 save_run.py --transcript-dir <Transcript dir> --result-file <output file>
 
@@ -216,6 +217,143 @@ def unique_path(folder, stem, ext):
     return path
 
 
+def _cell(text, cap=160):
+    """One line of model output, safe inside a Markdown table cell or bullet."""
+    s = " ".join(str(text if text is not None else "").split())
+    if len(s) > cap:
+        s = s[:cap - 1].rstrip() + "…"
+    return s.replace("|", "\\|")
+
+
+def _quote(text):
+    s = str(text if text is not None else "").strip()
+    return "\n".join("> " + ln if ln.strip() else ">" for ln in s.splitlines()) if s else "> (empty)"
+
+
+def render_md(saved, json_name):
+    """The draft .md beside a saved run: every number SKILL.md asks to report, copied from
+    the JSON, plus two TODOs for the session (the answer, and what it struck). Copying is
+    mechanical, so it is done here; deciding what to strike is judgement, so it is not."""
+    r = saved.get("result") or {}
+    au = saved.get("modelAudit") or {}
+    wf = saved.get("workflow") or {}
+    L = ["# " + _cell(saved.get("question") or r.get("question") or "(no question)", 300), ""]
+    L.append("Draft written by save_run.py from `%s`. Fill the two TODOs; everything else is "
+             "copied from the run." % json_name)
+    L.append("")
+    size = []
+    if isinstance(wf.get("agentCount"), int):
+        size.append("%d agents" % wf["agentCount"])
+    if isinstance(wf.get("totalTokens"), int):
+        size.append("{:,} tokens".format(wf["totalTokens"]))
+    if saved.get("depth"):
+        size.append("depth `%s`" % saved["depth"])
+    L.append("**MODEL AUDIT: %s.** %s" % (au.get("verdict", "not run"), ", ".join(size)))
+    if au.get("resumedNote"):
+        L.append("Note: " + au["resumedNote"])
+    for role in ("orchestrator", "researcher", "model-check"):
+        b = (au.get("byRole") or {}).get(role)
+        if b:
+            L.append("- %s: %d agents, models %s, efforts %s" % (
+                role, b.get("agents", 0), ", ".join(sorted(b.get("models") or {})) or "?",
+                ", ".join(sorted(b.get("efforts") or {})) or "?"))
+    if au.get("advisorCalls"):
+        L.append("- **advisor calls: %d**" % au["advisorCalls"])
+    L.append("")
+
+    if r.get("error"):
+        L += ["## Failed launch", "", "The run stopped before it produced research. Report it as a "
+              "failed launch, never as a finding.", "", _quote(r["error"]), ""]
+        return "\n".join(L)
+
+    L += ["## The answer", "", "TODO: the call, in your words, with the untraceable statements struck.",
+          "", "The run's own call (`answerFirst`), before any strike:", "", _quote(r.get("answerFirst")), ""]
+    if r.get("hingeNumber"):
+        L += ["Hinge number:", "", _quote(r["hingeNumber"]), ""]
+    steel = r.get("strongestArgumentAgainst")
+    L += ["Strongest argument against:", "", _quote(steel) if steel else "> NOT PRODUCED: supply the counter-case yourself.", ""]
+
+    L += ["## The five numbers", ""]
+    ca = r.get("citationAudit") or {}
+    if ca.get("citationAccuracy") is not None:
+        line = ("1. **Citation accuracy:** %s%%. Scope: %s. %s supported, %s partial, %s unsupported, %s unreachable. "
+                "Survivors only: %s%%. Demoted after surviving the panel: %s." % (
+                    ca.get("citationAccuracy"), ca.get("scope") or "the verification pool", ca.get("supported", "?"),
+                    ca.get("partial", "?"), ca.get("unsupported", "?"), ca.get("unreachable", "?"),
+                    ca.get("citationAccuracySurvivorsOnly", "?"), len(ca.get("demotedBySurvivingPanel") or [])
+                    if isinstance(ca.get("demotedBySurvivingPanel"), list) else ca.get("demotedBySurvivingPanel", "?")))
+        if isinstance(ca.get("citationAccuracy"), (int, float)) and ca["citationAccuracy"] < 70:
+            line += " **Under 70%: treat the whole report as provisional.**"
+        L.append(line)
+    else:
+        L.append("1. **Citation accuracy:** not measured in this run (no citation audit at this depth).")
+    partials = r.get("citationPartials") or []
+    L.append("2. **Partial citations:** %d. Restated and then supported: %s." % (
+        len(partials), ca.get("restatedToSupported", 0)))
+    for p in partials[:10]:
+        if isinstance(p, dict):
+            L.append("   - %s (%s)" % (_cell(p.get("claim")), _cell(p.get("url"), 120)))
+    pc = r.get("processCritique") or {}
+    verbatim = pc.get("untraceableVerbatim") or []
+    L.append("3. **Untraceable statements:** %s (critics returned %s of %s). Sentences the critics quoted "
+             "from the summary:" % (pc.get("untraceableCount", "?"), pc.get("criticsReturned", "?"),
+                                    pc.get("criticsRequested", "?")))
+    for s in verbatim:
+        L.append("   - " + _cell(s, 400))
+    if not verbatim:
+        L.append("   - (none quoted verbatim; read `processCritique.untraceableStatements`)")
+    L.append("   - TODO: struck here: list what you removed from the answer, and why.")
+    cov = [c for c in (r.get("coverage") or []) if isinstance(c, dict)]
+    counts = {}
+    for c in cov:
+        counts[c.get("status")] = counts.get(c.get("status"), 0) + 1
+    if cov:
+        L.append("4. **Coverage:** %d sub-questions: %s." % (len(cov), ", ".join(
+            "%d %s" % (n, s) for s, n in sorted(counts.items(), key=lambda kv: str(kv[0])))))
+    else:
+        L.append("4. **Coverage:** no sub-question status recorded (no gap analysis in this run).")
+    for c in cov:
+        if c.get("status") in ("unanswered", "killed-in-verification"):
+            L.append("   - %s: %s" % (c["status"], _cell(c.get("subQuestion"), 200)))
+    rs = r.get("rescue")
+    quick = (saved.get("depth") or r.get("depth")) == "quick"
+    if not rs and quick:
+        L.append("5. **Rescue pass:** not part of a `quick` run.")
+    elif not rs:
+        L.append("5. **Rescue pass:** did not run (no sub-question lost every claim).")
+    else:
+        line = "5. **Rescue pass:** %s sub-questions retried, %s sources added, %s claims saved." % (
+            rs.get("targeted", "?"), rs.get("sourcesAdded", "?"), rs.get("claimsSaved", "?"))
+        if rs.get("claimsSaved") == 0:
+            line += " Nothing saved: that part is unanswerable from what this build can read. Say so."
+        L.append(line)
+    L.append("")
+
+    hyps = [h for h in (r.get("hypothesisVerdicts") or []) if isinstance(h, dict)]
+    if hyps:
+        L += ["## The hypotheses", "", "| # | Hypothesis | Verdict |", "|---|---|---|"]
+        for i, h in enumerate(hyps, 1):
+            L.append("| %s | %s | %s |" % (h.get("hypothesisNumber", i), _cell(h.get("hypothesis")), _cell(h.get("verdict"), 40)))
+        L.append("")
+
+    st = r.get("stats") or {}
+    tiers = st.get("sourceTiers") or {}
+    L += ["## Counts", ""]
+    L.append("%s claims confirmed, %s killed, %s dropped before verification. Sources by tier: %s." % (
+        st.get("confirmed", "?"), st.get("killed", "?"), st.get("claimsDroppedBeforeVerify", "?"),
+        ", ".join("%s %s" % (k, tiers[k]) for k in sorted(tiers)) or "none recorded"))
+    if r.get("contradictions"):
+        L.append("Contradictions: %d. Never pick a side silently." % len(r["contradictions"]))
+    cal = r.get("calibration")
+    if isinstance(cal, dict) and cal.get("gateVerdict"):
+        L.append("Calibration gate: %s." % _cell(cal.get("gateVerdict"), 80))
+    ds = r.get("droppedSample")
+    if isinstance(ds, dict) and ds.get("reading"):
+        L.append("Dropped-claim sample: " + _cell(ds.get("reading"), 300))
+    L.append("")
+    return "\n".join(L)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Audit a finished /deepresearch run and save its report.")
     ap.add_argument("--transcript-dir", required=True, help="the run's Transcript dir, printed at launch")
@@ -294,9 +432,28 @@ def main(argv=None):
     }
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(saved, f, ensure_ascii=False, indent=1)
+    # The draft never replaces a summary someone already wrote, and a rendering failure
+    # never costs the saved JSON: the session can still write the .md by hand.
+    draft_note = None
+    if not os.path.exists(md_path):
+        try:
+            with open(md_path, "w", encoding="utf-8") as f:
+                f.write(render_md(saved, os.path.basename(json_path)))
+        except Exception as e:  # noqa: BLE001 - see the comment above
+            draft_note = "WARNING: the draft .md was not written (%s: %s)" % (type(e).__name__, e)
+            try:
+                os.remove(md_path)
+            except OSError:
+                pass
+    else:
+        draft_note = "NOTE: %s already exists; no draft written" % md_path
     print("\n".join(lines))
     print("SAVED  " + json_path)
-    print("WRITE THE SUMMARY TO  " + md_path)
+    if draft_note:
+        print(draft_note)
+        print("WRITE THE SUMMARY TO  " + md_path)
+    else:
+        print("DRAFT  " + md_path + "  (fill its two TODOs: the answer, and what you struck)")
     return 0
 
 
