@@ -123,12 +123,13 @@ Weaving answers into the question string throws that structure away one call lat
 
 | depth | agents | use for |
 |---|---|---|
-| `quick` | ~40 | a factual lookup, a sanity check, a fast second opinion. No deepening, no citation audit, no rescue. |
-| `standard` | ~140-180 | **the default.** 1 deepening round, up to 30 claims × 3 lenses, citation audit, rescue pass, 2 process critics. |
-| `exhaustive` | ~250-300 | decisions with real consequences, contested topics, anything the user will act on. 2 deepening rounds, up to 50 claims, 3 critics. |
+| `quick` | ~35 | a factual lookup, a sanity check, a fast second opinion. No deepening, no citation audit, no rescue. |
+| `standard` | ~165-225 | **the default.** 1 deepening round, up to 30 claims × 3 lenses, citation audit, rescue pass, 2 process critics. |
+| `exhaustive` | ~290-300 | decisions with real consequences, contested topics, anything the user will act on. 2 deepening rounds, up to 50 claims, 3 critics. |
 
-Expect roughly 15 minutes at `quick`, 30-50 at `standard`, 60-90 at `exhaustive`.
-Concurrency is capped at `min(16, CPUs - 2)` per workflow, so agents queue.
+Minutes, tokens and price per depth, as measured, are in **Cost** at the end: read it and
+tell the user the price before launching. Concurrency is capped at `min(16, CPUs - 2)` per
+workflow, so agents queue.
 
 ## Measuring the tool rather than the topic
 
@@ -198,7 +199,11 @@ python3 "<Base directory for this skill>/save_run.py" --transcript-dir "<Transcr
 On Windows use `python` for `python3`. The script reads every agent's transcript, checks
 that each ran on its role's model and effort, counts advisor calls, writes
 `<YYYY-MM-DD>-<slug>.json` (the full result, the audit and the run log) to
-`$DEEPRESEARCH_REPORTS_DIR`, and prints the path for the `.md`.
+`$DEEPRESEARCH_REPORTS_DIR`, and writes a draft `<YYYY-MM-DD>-<slug>.md` beside it. The
+draft carries every number this section and the next ask for, copied from the JSON: the
+audit verdict, the five numbers, coverage, rescue, the hypotheses, the claim counts, and
+the critics' untraceable statements listed verbatim. It leaves two `TODO`s for you: the
+answer, and which untraceable statements you struck. It never overwrites an existing `.md`.
 
 - **`MODEL AUDIT: clean`**: say so in one line when you present the report.
 - **Anything else** (for example `MODEL MISMATCH`, `ADVISOR USED`, `UNVERIFIED AGENTS`,
@@ -218,8 +223,8 @@ that each ran on its role's model and effort, counts advisor calls, writes
   costs a full run. A resumed run writes into the same transcript folder; the script
   recognises that and prints a note instead of a flag.
 
-Then write what you present (the answer, the five numbers below, the audit verdict line)
-to the `.md` path the script printed.
+Then fill the two `TODO`s in the draft `.md` the script printed, so the file holds what
+you present.
 
 ## Reading the result
 
@@ -320,6 +325,17 @@ year, authors and usually the full abstract. Measured effect on the same 16 sour
   a biomedical question read 1 of 10 sources. The extractors returned zero claims rather
   than inventing any, so the run says THIN instead of being wrong, but a biomedical answer
   from this build rests on whatever non-NCBI pages it could read. Say so when presenting one.
+- **Trademark registers do not reach this build either.** Measured 2026-12-04 on two
+  `exhaustive` brand-name clearance runs: all three sub-questions about the USPTO, EUIPO
+  or WIPO registers came back `unanswered`, and where the rescue pass retried them it
+  added 2 sources and saved 0 claims. The registers answer through a search form, and the
+  researchers' `WebFetch` gets no records back from them. The run reports the gap instead
+  of inventing records, but a question that hinges on a register gets no answer from it.
+  Expect the same from other databases queried through a search form, such as company
+  registers. Before launching, do the lookup another way (Justia's mirror of the USPTO
+  register reads through a Firecrawl scrape; a domain's status comes from its registry's
+  RDAP endpoint) and pass the result in `contract.assumptions`, or keep the register out
+  of the question.
 - **Research agents are told where files may go; nothing enforces it.** On 2026-12-01
   research agents left converted PDF text in the user's home folder. Every researcher
   prompt now says:
@@ -340,8 +356,20 @@ year, authors and usually the full abstract. Measured effect on the same 16 sour
 ## Cost
 
 Search is free — the harness uses built-in `WebSearch` and `WebFetch` only, with no paid
-retrieval key anywhere. The only cost is Claude tokens. Measured 2026-12-02: a `standard`
-run used 8.6M subagent tokens (165 agents, about 20 minutes), and 13.5M with `calibrate: 30`
-(256 agents, about 24 minutes). `exhaustive` is roughly double. Nearly all of it runs on the researcher
-model (Haiku 5.5, about 1/40th of Opus 5.5's per-token price); the orchestrator model takes
-6-8 calls a run, plus one model-check call per distinct model and effort at the start.
+retrieval key anywhere. The only cost is Claude tokens. Measured on this build, 2026-12-01
+to 2026-12-04, every run's model audit clean:
+
+| depth | agents | subagent tokens | minutes | price, about |
+|---|---|---|---|---|
+| `quick` | 35 | 1.8M | under 10 | $0.65 |
+| `standard` | 165-224 | 8.6-11.8M | 20-25 | $3.10-4.35 |
+| `standard` + `calibrate: 30` | 256 | 13.5M | 24 | $5 |
+| `exhaustive` | 290-295 | 13.9-14.0M | 22-26 | $5.10 |
+
+The price is scaled by tokens from one run whose per-model split was priced at December
+2026 list prices: 11.8M tokens for $4.35, about $0.37 per million. That holds because
+nearly all of it runs on the researcher model (Haiku 5.5, about 1/40th of Opus 5.5's
+per-token price); the orchestrator model takes 6-8 calls a run, plus one model-check call
+per distinct model and effort at the start. A run with `args.models` moving the researcher
+to Opus costs many times more. Minutes were measured on one machine; they move with the
+concurrency cap.
